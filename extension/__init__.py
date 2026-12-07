@@ -490,6 +490,7 @@ class BACKDROP_PT_Camera(Panel):
             layout.operator("backdrop.enable", icon="ADD")
             return
         layout.prop(settings, "mode")
+        sidebar_width = context.region.width / context.preferences.system.ui_scale
         view = context.space_data
         if (view.region_3d.view_perspective != "CAMERA" or view.shading.type != "RENDERED"
                 or view.shading.use_compositor == "DISABLED" or not view.shading.use_scene_world_render
@@ -518,8 +519,7 @@ class BACKDROP_PT_Camera(Panel):
             selected.label(text=name, translate=False, icon="CHECKMARK")
         cards = context.window_manager.backdrop_factory_cards
         if len(cards):
-            width = context.region.width / context.preferences.system.ui_scale
-            columns = 4 if width >= 265 else 3 if width >= 190 else 2
+            columns = 4 if sidebar_width >= 265 else 3 if sidebar_width >= 190 else 2
             rows = (len(cards) + columns - 1) // columns
             grid = layout.row(align=True)
             for index in range(columns):
@@ -548,12 +548,15 @@ class BACKDROP_PT_Camera(Panel):
 
         if settings.mode == "HDRI":
             box = layout.box()
-            box.label(text="Changes lighting and reflections.", icon="INFO")
+            if sidebar_width < 265:
+                box.label_multiline(text="Changes lighting and reflections.", icon="INFO", max_lines=2)
+            else:
+                box.label(text="Changes lighting and reflections.", icon="INFO")
             row = box.row(align=True)
             row.prop(settings, "hdri_image", text="")
             row.operator("backdrop.open_hdri", text="", icon="FILE_FOLDER")
-            if settings.hdri_image and len(settings.hdri_image.name) > 24:
-                box.label_multiline(text=settings.hdri_image.name, max_lines=2)
+            if settings.hdri_image and (sidebar_width < 265 or len(settings.hdri_image.name) > 24):
+                box.label_multiline(text=settings.hdri_image.name, max_lines=3)
             if not settings.hdri_image:
                 box.label(text="Choose an environment to replace the World.")
             controls = box.column()

@@ -1,6 +1,31 @@
-# Backdrop for Blender
+# Backdrop for Blender 1.0
 
-在相机视图里给产品定背景，按需调整 HDRI。渐变由程序化节点生成；预览与渲染共用同一套参数。
+在 Blender 相机侧栏为产品添加程序化渐变。九个固定机位预设可一键应用，也可以保存、改名和删除当前场景的自定义预设。仅背景模式保留产品的 World 布光与反射。背景 + HDRI 可以独立选择、旋转和调节环境贴图。
 
-- [产品与验收规格](docs/idea-spec.md)
-- 当前状态：已定规格，开始开发。暂无可安装的发布包。
+## 安装与使用
+
+1. 在 Blender 5.3.0 的 **Preferences → Get Extensions → Install from Disk** 选择发行 ZIP。开启 Backdrop。
+2. 打开 **Backdrop Studio.blend**，或在产品场景中进入相机视图，按 **N** 选 **Backdrop**。新场景点击 **Enable Backdrop**。点击 **Open Rendered Camera Preview** 进入实时合成。
+3. 点击预设名称，或编辑两端颜色、中间色、角度、位置与过渡宽度。**Save As** 把当前渐变保存到这个场景，**Apply**、铅笔和垃圾桶分别应用、改名和删除。常规 Blender 撤销和重做可用于控制与操作。
+4. 需要改变环境高光或照明时选 **Background + HDRI**。演示场景内有两张已打包的 HDRI，可以用图像选择器切换。也可载入本地 .hdr 或 .exr；要随 .blend 携带外部贴图，可在 Blender 里打包资源。
+5. 在 **Output Properties** 设置实际分辨率和百分比。用 **Disable and Restore** 恢复原来的输出与 World。
+
+启用时，Backdrop 增加一个独立的原生 Scene Effect，并开启透明胶片。在已有合成的场景里，**After Existing Effects** 以原合成的 RGBA 输出为前景。若上游输出不透明，可改用 **Independent Backdrop Output** 暂时旁路前面的效果。已有节点组与共享数据均由 Blender 保留，禁用 Backdrop 时恢复原有工作流。使用背景平面或不透明的预合成时，先提供实际的透明产品前景。若活动视频序列覆盖相机输出，请从相机场景渲染。
+
+渐变按相机幅面与像素宽高比求值。0° 向右，90° 向上。位置是过渡中心，宽度是渐变轴投影跨度的比例。最终渲染按实际输出像素求值，相机预览由 Blender 在当前视口像素上求值。组件共用 Scene Effect 节点、参数和颜色管理。预设缩略图固定用 AgX / sRGB 制作，场景使用自己的视图设置。内置端点记录 sRGB，并由 Blender 的 OCIO 配置转换到工作空间。自定义端点记录本场景的线性工作色值。
+
+HDRI 模式会暂时换用当前场景专用的 World，可能改变照明与反射。实体灯和原有 World 数据保留。屏幕渐变不会出现在实际的玻璃折射光路里；需要该效果时请在场景中布置真实背景。
+
+## 验证与构建
+
+- [产品规格](docs/idea-spec.md)
+- [离屏验证记录及 ARK-PC 交互验收](docs/acceptance.md)
+
+从仓库根目录运行官方 Blender 5.3.0 的扩展工具。
+
+```bash
+blender -b --command extension build --source-dir extension
+blender -b --command extension validate backdrop-1.0.0.zip
+```
+
+扩展源代码采用 GPL-3.0-or-later。

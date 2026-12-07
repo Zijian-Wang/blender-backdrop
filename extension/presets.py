@@ -19,7 +19,7 @@ class Look:
     end: tuple
     color_space: str = "Linear Rec.709"
     angle: float = -90
-    width: float = 0.76
+    width: float = 1.0
     position: float = 0.5
 
 

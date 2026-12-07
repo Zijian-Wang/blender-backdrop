@@ -290,6 +290,34 @@ def dimensions(scene, out):
     announce(f"2:1 pixel aspect: raster X/Y slope ratio {dx / dy:.6f}, display angle 45°")
 
 
+def full_frame(scene, out):
+    for obj in scene.objects:
+        if obj.type in {"MESH", "FONT"}:
+            obj.hide_render = True
+            obj.hide_viewport = True
+    extension.enable(scene)
+    extension.apply_factory(scene, "blue")
+    assert scene.backdrop.width == 1.0 and scene.backdrop.position == 0.5
+    scene.cycles.samples = 1
+    scene.render.dither_intensity = 0
+    for name, size in (("landscape", (960, 540)), ("portrait", (540, 960))):
+        set_size(scene, *size)
+        render(scene, out / f"F12-{name}.png")
+    set_size(scene, 960, 540)
+    scene.backdrop.width = 0.6
+    assert scene.backdrop.factory_index == -1
+    render(scene, out / "F12-manual-width.png")
+    choose(scene, width=1.0, angle=math.pi / 4, start=(0.08,) * 3, end=(0.82,) * 3, use_middle=False)
+    for name, size in (("landscape", (960, 540)), ("portrait", (540, 960))):
+        set_size(scene, *size)
+        render(scene, out / f"F12-45-{name}.png")
+    set_size(scene, 960, 540)
+    extension.apply_factory(scene, "blue")
+    scene.render.filepath = "//uv-proof"
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(out / "UV Proof.blend"), compress=True) == {"FINISHED"}
+    announce("factory full-frame landscape/portrait and separate intentional width control reference")
+
+
 def thumbnails(scene, out):
     for obj in scene.objects:
         if obj.type in {"MESH", "FONT"}:
@@ -320,7 +348,7 @@ def main():
         scene.cycles.samples = 12
         compare_modes(scene, out, (1280, 960))
     else:
-        {"state": state, "undo": undo, "sizes": dimensions, "thumbnails": thumbnails, "selection": preset_selection}[mode](scene, out)
+        {"state": state, "undo": undo, "sizes": dimensions, "thumbnails": thumbnails, "selection": preset_selection, "frame": full_frame}[mode](scene, out)
     announce(f"PASS {mode} Blender {bpy.app.version_string} {bpy.app.build_hash.decode()}")
 
 

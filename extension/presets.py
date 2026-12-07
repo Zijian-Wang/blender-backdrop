@@ -24,6 +24,7 @@ class Look:
 
 
 LOOKS = tuple(Look(**look) for look in json.loads(Path(__file__).with_name("looks.json").read_text(encoding="utf-8")))
+CURVES = json.loads(Path(__file__).with_name("curves.json").read_text())
 BY_KEY = {look.key: look for look in LOOKS}
 COLOR_MAX = 16
 
@@ -55,9 +56,11 @@ def values(look):
 
 
 def matching_index(settings):
-    if not settings.use_middle:
+    if not settings.use_middle or not settings.curve_key:
         return -1
     for index, look in enumerate(LOOKS):
+        if look.key != settings.curve_key:
+            continue
         target = values(look)
         if (settings.angle == target["angle"] and settings.position == target["position"]
                 and settings.width == target["width"]

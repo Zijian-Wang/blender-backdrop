@@ -1,4 +1,4 @@
-# Backdrop for Blender 1.0
+# Backdrop for Blender 1.1
 
 在 Blender 相机侧栏为产品添加程序化渐变。十二张纯渐变卡点图即应用，也可以保存、改名和删除当前场景的自定义预设。仅背景模式保留产品的 World 布光与反射。背景 + HDRI 可以独立选择、旋转和调节环境贴图。
 
@@ -19,6 +19,7 @@ HDRI 模式会暂时换用当前场景专用的 World，可能改变照明与反
 ## 验证与构建
 
 - [产品规格](docs/idea-spec.md)
+- [1.1 全画框显示曲线、色域与 GUI 实测](docs/display-curves.md)
 - [离屏验证记录及 ARK-PC 交互验收](docs/acceptance.md)
 - [视频采样、AgX 对色与实渲结果](docs/preset-calibration.md)
 - [相机画框 UV、缩放和平移验证](docs/camera-frame.md)
@@ -27,7 +28,7 @@ HDRI 模式会暂时换用当前场景专用的 World，可能改变照明与反
 
 ```bash
 blender -b --command extension build --source-dir extension
-blender -b --command extension validate backdrop-1.0.0.zip
+blender -b --command extension validate backdrop-1.1.0.zip
 ```
 
 扩展源代码采用 GPL-3.0-or-later。

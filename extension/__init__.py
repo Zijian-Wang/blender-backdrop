@@ -68,6 +68,7 @@ class BACKDROP_PG_FactoryCard(PropertyGroup):
 
 
 class BACKDROP_PG_Preset(PropertyGroup):
+    curve_key: StringProperty(options={"HIDDEN"})
     source_space: StringProperty(default="scene_linear")
     start: FloatVectorProperty(size=3)
     middle: FloatVectorProperty(size=3)
@@ -86,6 +87,7 @@ class BACKDROP_PG_EffectState(PropertyGroup):
 
 class BACKDROP_PG_Scene(PropertyGroup):
     enabled: BoolProperty(options={"HIDDEN"})
+    curve_key: StringProperty(options={"HIDDEN"})
     effect_name: StringProperty(options={"HIDDEN"})
     original_film: BoolProperty(options={"HIDDEN"})
     original_compositing: BoolProperty(options={"HIDDEN"})
@@ -143,6 +145,7 @@ class BACKDROP_PG_Scene(PropertyGroup):
 def apply_factory(scene, key):
     settings = scene.backdrop
     with batch(scene):
+        settings.curve_key = key
         for field, value in presets.values(presets.BY_KEY[key]).items():
             setattr(settings, field, value)
     update_gradient(settings, None)
@@ -152,6 +155,7 @@ def save_preset(settings, name):
     entry = settings.saved_presets.add()
     entry.name = name
     entry.source_space = "scene_linear"
+    entry.curve_key = settings.curve_key
     for field in ("start", "middle", "end", "use_middle", "angle", "position", "width"):
         setattr(entry, field, getattr(settings, field))
     settings.preset_index = len(settings.saved_presets) - 1
@@ -162,6 +166,7 @@ def apply_saved(scene, entry):
         raise ValueError(f"Unsupported preset color space {entry.source_space}")
     settings = scene.backdrop
     with batch(scene):
+        settings.curve_key = entry.curve_key
         for field in ("start", "middle", "end"):
             rgb = getattr(entry, field)
             setattr(settings, field, presets.decode(rgb, entry.source_space))

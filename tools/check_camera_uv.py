@@ -41,11 +41,23 @@ def raster_points(png, percentages=PERCENTAGES):
     return points(png, (0, 0, *png.size), percentages)
 
 
+def raster_frame(projected):
+    # Xvfb pixel captures include each pixel touched by the projected frame.
+    # Pixel at bottom-1 is image content; pixel at bottom is the camera outline.
+    left, top, right, bottom = projected
+    return math.floor(left), math.floor(top), math.ceil(right), math.ceil(bottom)
+
+
 def live_points(name, percentages=PERCENTAGES):
     info = json.loads((ROOT / f"{name}-frame.json").read_text())
     png = image(name)
     assert png.size == (1920, 1200)
-    return info, points(png, info["screen_frame"], percentages)
+    box = raster_frame(info["screen_frame"])
+    x = (box[0] + box[2]) // 2
+    for outside, inside in ((box[1] - 1, box[1]), (box[3], box[3] - 1)):
+        assert png.getpixel((x, outside))[:3] == (63, 63, 63)
+        assert png.getpixel((x, inside))[:3] != (63, 63, 63)
+    return info, points(png, box, percentages)
 
 
 def frame_test():

@@ -4,16 +4,18 @@ import math
 
 import bpy
 
+from . import presets
+
 
 TAG = "backdrop_graph_version"
-VERSION = 1
+VERSION = 2
 
 
 def effect_for(scene):
     settings = scene.backdrop
     candidates = [
         effect for effect in scene.compositor_effects
-        if effect.node_group and effect.node_group.get(TAG) == VERSION
+        if effect.node_group and effect.node_group.get(TAG) in (1, VERSION)
     ]
     return next((effect for effect in candidates if effect.name == settings.effect_name),
                 candidates[0] if len(candidates) == 1 else None)
@@ -35,6 +37,7 @@ def build_group():
     socket("Offset", "NodeSocketFloat", 0.0)
     for name, value in (("Start", 0.8), ("Middle", 0.5), ("End", 0.2)):
         socket(name, "NodeSocketColor", (value, value, value, 1))
+    socket("Curve Influence", "NodeSocketFloat", 0.0)
     tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
     links = tree.links
 
@@ -78,10 +81,27 @@ def build_group():
 
     first = mix("First half", 1040, 120, first_factor.outputs[0], source.outputs["Start"], source.outputs["Middle"])
     gradient = mix("Second half", 1240, 120, last_factor.outputs[0], first, source.outputs["End"])
-    over = node("CompositorNodeAlphaOver", "Premultiplied foreground over opaque gradient", 1450, 120)
-    links.new(gradient, over.inputs["Background"])
+    # The residual contains signed scene-linear RGB. Store it with a bias in
+    # the nonnegative ramp elements, then remove that bias before compositing.
+    profile = node("ShaderNodeValToRGB", "AgX display-curve correction", 1040, -330)
+    profile.name = "Backdrop Curve"
+    links.new(translate.outputs[0], profile.inputs["Fac"])
+    unpack = node("ShaderNodeVectorMath", "Recover signed RGB correction", 1280, -320)
+    unpack.name = "Backdrop Bias"
+    unpack.operation = "SUBTRACT"
+    links.new(profile.outputs["Color"], unpack.inputs[0])
+    scale = node("ShaderNodeVectorMath", "Taper correction for custom colour edits", 1470, -240)
+    scale.operation = "SCALE"
+    links.new(unpack.outputs["Vector"], scale.inputs[0])
+    links.new(source.outputs["Curve Influence"], scale.inputs["Scale"])
+    combine = node("ShaderNodeVectorMath", "Calibrated scene-linear gradient", 1660, 130)
+    combine.operation = "ADD"
+    links.new(gradient, combine.inputs[0])
+    links.new(scale.outputs["Vector"], combine.inputs[1])
+    over = node("CompositorNodeAlphaOver", "Premultiplied foreground over opaque gradient", 1870, 120)
+    links.new(combine.outputs["Vector"], over.inputs["Background"])
     links.new(source.outputs["Image"], over.inputs["Foreground"])
-    output = node("NodeGroupOutput", "Backdrop result", 1690, 120)
+    output = node("NodeGroupOutput", "Backdrop result", 2080, 120)
     links.new(over.outputs[0], output.inputs["Image"])
     return tree
 
@@ -126,7 +146,61 @@ def gradient_inputs(scene, settings):
     }
 
 
+def configure_curve(effect, look, anchors):
+    tree = effect.node_group
+    # Legacy groups remain intact on open. Upgrade only after a factory curve is applied.
+    if tree.get(TAG) == 1:
+        prior = tree
+        tree = build_group()
+        effect.node_group = tree
+        if prior.users == 0:
+            bpy.data.node_groups.remove(prior)
+    # Scene copies can share the same effect graph, with separate input overrides.
+    basis = tuple(presets.decode((1, 0, 0), look.color_space))
+    if tree.get("curve_key") == look.key and tuple(tree.get("working_basis", ())) == basis:
+        return
+    if tree.users > 1:
+        tree = tree.copy()
+        effect.node_group = tree
+    samples = presets.CURVES[look.key]
+    residuals = []
+    for index, sample in enumerate(samples):
+        t = index / (len(samples) - 1)
+        a, b = (anchors[0], anchors[1]) if t <= .5 else (anchors[1], anchors[2])
+        weight = 2 * t if t <= .5 else 2 * t - 1
+        encoded = presets.decode(sample, look.color_space)
+        residuals.append(tuple(v - ((1 - weight) * x + weight * y) for v, x, y in zip(encoded, a, b)))
+    bias = tuple(max(0, -min(channel)) for channel in zip(*residuals))
+    tree.nodes["Backdrop Bias"].inputs[1].default_value = bias
+    ramp = tree.nodes["Backdrop Curve"].color_ramp
+    if len(ramp.elements) != len(samples):
+        for element in list(ramp.elements)[1:-1]:
+            ramp.elements.remove(element)
+        for index in range(1, len(samples) - 1):
+            ramp.elements.new(index / (len(samples) - 1))
+    for element, color in zip(ramp.elements, residuals):
+        element.color = (*[v + shift for v, shift in zip(color, bias)], 1)
+    tree["curve_key"] = look.key
+    tree["working_basis"] = list(basis)
+
+
 def sync(scene):
     effect = effect_for(scene)
-    if effect is not None:
-        set_inputs(effect, gradient_inputs(scene, scene.backdrop))
+    if effect is None:
+        return
+    settings = scene.backdrop
+    inputs = gradient_inputs(scene, settings)
+    influence = 0
+    look = presets.BY_KEY.get(settings.curve_key)
+    if look is not None and settings.use_middle:
+        fields = ("start", "middle", "end")
+        anchors = [presets.decode(getattr(look, field), look.color_space) for field in fields]
+        configure_curve(effect, look, anchors)
+        # Keep the entire profile when changing framing. For colour edits,
+        # smoothly return to regular three-stop mixing as the edit grows.
+        change = max(abs(v - base) / max(.12, max(anchor))
+                     for field, anchor in zip(fields, anchors)
+                     for v, base in zip(getattr(settings, field), anchor))
+        influence = max(0, 1 - change) ** 2
+    inputs["Curve Influence"] = influence
+    set_inputs(effect, inputs)

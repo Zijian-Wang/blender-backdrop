@@ -1,6 +1,10 @@
-"""Factory looks store encoded sRGB, independent of the scene's OCIO working space."""
+"""Factory stops are stored as linear Rec.709 and fit to the stock AgX display."""
 
 from dataclasses import dataclass
+import json
+from math import radians
+from pathlib import Path
+from struct import pack, unpack
 
 from mathutils import Color
 
@@ -10,35 +14,53 @@ class Look:
     key: str
     name: str
     name_zh: str
-    start: str
-    end: str
-    angle: float
-    width: float
-    middle: str = ""
+    start: tuple
+    middle: tuple
+    end: tuple
+    color_space: str = "Linear Rec.709"
+    angle: float = -90
+    width: float = 0.76
     position: float = 0.5
-    color_space: str = "sRGB"
 
 
-LOOKS = (
-    Look("paper", "Paper White", "纸白", "F8F5ED", "BFC5C9", 110, 0.92),
-    Look("mist", "Cool Mist", "冷雾", "ECF5FA", "7F9BB3", 45, 0.88),
-    Look("sage", "Sage", "鼠尾草", "D6DFCD", "526B60", 122, 0.94),
-    Look("slate", "Slate", "板岩", "7F8899", "263042", 62, 0.93),
-    Look("blue", "Blue Hour", "蓝调时刻", "657FBB", "24264D", 140, 0.85, "4C5990"),
-    Look("ocean", "Deep Sea", "深海", "46928B", "071D31", 145, 0.85, "244E5B"),
-    Look("daylight", "Daylight", "日光", "FFF5D5", "D79A7A", 115, 0.90),
-    Look("saffron", "Saffron", "藏红花", "FFE29A", "A34D17", 48, 0.90, "E89936"),
-    Look("blush", "Soft Pink", "柔粉", "F8E4E7", "B4758C", 105, 0.94),
-)
+LOOKS = tuple(Look(**look) for look in json.loads(Path(__file__).with_name("looks.json").read_text(encoding="utf-8")))
 BY_KEY = {look.key: look for look in LOOKS}
+COLOR_MAX = 16
 
 
 def decode(rgb, color_space="sRGB"):
     """Convert source values through Blender's active OCIO configuration."""
     if color_space == "scene_linear":
         return tuple(rgb)
+    if color_space == "Linear Rec.709":
+        return tuple(Color(rgb).from_rec709_linear_to_scene_linear())
     return tuple(Color(rgb).from_srgb_to_scene_linear())
 
 
-def hex_rgb(value):
-    return tuple(int(value[i : i + 2], 16) / 255 for i in (0, 2, 4))
+def rna_float(value):
+    """Compare against the single-precision values stored by Blender RNA."""
+    return unpack("=f", pack("=f", value))[0]
+
+
+def values(look):
+    return {
+        "start": decode(look.start, look.color_space),
+        "middle": decode(look.middle, look.color_space),
+        "end": decode(look.end, look.color_space),
+        "use_middle": True,
+        "angle": rna_float(radians(look.angle)),
+        "position": rna_float(look.position),
+        "width": rna_float(look.width),
+    }
+
+
+def matching_index(settings):
+    if not settings.use_middle:
+        return -1
+    for index, look in enumerate(LOOKS):
+        target = values(look)
+        if (settings.angle == target["angle"] and settings.position == target["position"]
+                and settings.width == target["width"]
+                and all(tuple(getattr(settings, stop)) == target[stop] for stop in ("start", "middle", "end"))):
+            return index
+    return -1

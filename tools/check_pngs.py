@@ -1,13 +1,14 @@
 """Check saved Blender PNGs and make a contact sheet for offline acceptance."""
 
 from pathlib import Path
+import json
 import struct
 import sys
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
-PRESETS = ("paper", "mist", "sage", "slate", "blue", "ocean", "daylight", "saffron", "blush")
+SAMPLES = json.loads((ROOT / "tools/reference_samples.json").read_text(encoding="utf-8"))["looks"]
 
 
 def inspect_sizes(evidence):
@@ -33,25 +34,36 @@ def inspect_sizes(evidence):
 def inspect_thumbnails(evidence):
     render_dir = evidence / "thumbnails"
     installed = ROOT / "extension" / "thumbnails"
-    for look in PRESETS:
-        assert (render_dir / f"{look}.png").read_bytes() == (installed / f"{look}.png").read_bytes()
+    matched = 0
+    for look in SAMPLES:
+        filename = f"{look['key']}.png"
+        assert (render_dir / filename).read_bytes() == (installed / filename).read_bytes()
+        with Image.open(render_dir / filename) as icon:
+            assert icon.size == (160, 129)
+            for y in range(icon.height):
+                assert len(set(icon.crop((0, y, icon.width, y + 1)).getdata())) == 1
+            rendered = ["%02X%02X%02X" % icon.getpixel((80, y))[:3] for y in (12, 64, 116)]
+            matched += sum(target == actual for target, actual in zip(look["samples"], rendered))
+            print(f"AgX card {look['key']:8} target {' '.join(look['samples'])} render {' '.join(rendered)}")
+    assert matched == 30, matched
+    print(f"PASS {matched}/36 measured swatches matched exactly in the native PNGs")
     with Image.open(render_dir / "mist.png") as icon, Image.open(render_dir / "mist-repeat.png") as repeat:
         assert ImageChops.difference(icon.convert("RGB"), repeat.convert("RGB")).getbbox() is None
         color_steps = ((0.05, 0.08), (0.48, 0.08), (0.94, 0.08), (0.06, 0.90), (0.93, 0.90))
-        with Image.open(evidence / "cycles" / "03-background-cool-mist.png") as png:
+        with Image.open(evidence / "cycles" / "03-background-ice-mist.png") as png:
             deltas = []
             for u, v in color_steps:
                 a = icon.getpixel((round(u * (icon.width - 1)), round(v * (icon.height - 1))))
                 b = png.getpixel((round(u * (png.width - 1)), round(v * (png.height - 1))))
                 deltas.append(max(abs(left - right) for left, right in zip(a, b)))
         assert max(deltas) <= 2, deltas
-    print(f"PASS all 9 installed PNGs equal their Blender renders; Cool Mist RGB repeat exact; AgX full PNG sample deltas {deltas}")
+    print(f"PASS all 12 installed PNGs equal their Blender renders; Ice Mist RGB repeat exact; AgX full PNG sample deltas {deltas}")
 
 
 def contact_sheet(evidence, target):
     rows = (
-        ("01   Background only", ("03-background-cool-mist", "04-background-saffron"),
-         ("Cool Mist", "Saffron")),
+        ("01   Background only", ("03-background-ice-mist", "04-background-saffron"),
+         ("Ice Mist", "Saffron")),
         ("02   Environment override", ("04-background-saffron", "05-background-hdri"),
          ("Original World", "Cool softboxes · HDRI")),
         ("03   Independent HDRI controls", ("06-hdri-rotation", "07-hdri-strength", "08-hdri-image"),

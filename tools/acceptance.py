@@ -39,8 +39,8 @@ def compare_modes(scene, out, quality):
     scene.render.film_transparent = False
     extension.enable(scene)
     extension.apply_factory(scene, "mist")
-    render(scene, out / "03-background-cool-mist.exr")
-    render(scene, out / "03-background-cool-mist.png")
+    render(scene, out / "03-background-ice-mist.exr")
+    render(scene, out / "03-background-ice-mist.png")
     extension.apply_factory(scene, "saffron")
     render(scene, out / "04-background-saffron.exr")
     render(scene, out / "04-background-saffron.png")
@@ -66,7 +66,7 @@ def compare_modes(scene, out, quality):
     render(scene, out / "10-restored-original.exr")
 
     foreground = exr(out / "02-product-rgba.exr")
-    cool, warm = [exr(out / name) for name in ("03-background-cool-mist.exr", "04-background-saffron.exr")]
+    cool, warm = [exr(out / name) for name in ("03-background-ice-mist.exr", "04-background-saffron.exr")]
     alpha = foreground[:, :, 3]
     clear, inner = alpha < 1e-7, alpha > 1 - 1e-7
     edge = (alpha > 0.005) & (alpha < 0.995)
@@ -244,6 +244,31 @@ def undo(scene, out):
     announce("global undo/redo restored gradient edit, applied preset, and Disable and Restore")
 
 
+def preset_selection(scene, out):
+    extension.enable(scene)
+    settings = scene.backdrop
+    for index, _look in enumerate(extension.presets.LOOKS):
+        settings.factory_index = index
+        assert settings.factory_index == index
+    assert settings.factory_index == len(extension.presets.LOOKS) - 1
+    original = settings.position
+    settings.position = 0.63
+    assert settings.factory_index == -1
+    assert bpy.ops.backdrop.custom_preset(action="SAVE", preset_name="Position edit") == {"FINISHED"}
+    settings.position = original
+    assert settings.factory_index == len(extension.presets.LOOKS) - 1
+    settings.position = 0.63
+    path = out / "manual-edit.blend"
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(path), compress=True) == {"FINISHED"}
+    assert bpy.ops.wm.open_mainfile(filepath=str(path)) == {"FINISHED"}
+    settings = bpy.context.scene.backdrop
+    assert settings.factory_index == -1 and abs(settings.position - 0.63) < 1e-6
+    assert settings.saved_presets[0].name == "Position edit"
+    settings.position = original
+    assert settings.factory_index == len(extension.presets.LOOKS) - 1
+    announce("all 12 factory selections, exact re-match, manual edit, and reopen with custom preset")
+
+
 def dimensions(scene, out):
     extension.enable(scene)
     scene.cycles.samples = 3
@@ -266,16 +291,19 @@ def dimensions(scene, out):
 
 
 def thumbnails(scene, out):
+    for obj in scene.objects:
+        if obj.type in {"MESH", "FONT"}:
+            obj.hide_render = True
     extension.enable(scene)
-    scene.cycles.samples = 64
-    scene.cycles.use_denoising = True
+    scene.cycles.samples = 1
+    scene.render.dither_intensity = 0
+    set_size(scene, 160, 129)
     for look in extension.presets.LOOKS:
         extension.apply_factory(scene, look.key)
-        set_size(scene, 192, 144)
         render(scene, out / f"{look.key}.png")
     extension.apply_factory(scene, "mist")
     render(scene, out / "mist-repeat.png")
-    announce("all 9 thumbnails rendered with the same camera, lighting, native graph and AgX settings")
+    announce("all 12 cards rendered as pure gradients from native compositor with AgX")
 
 
 def main():
@@ -292,7 +320,7 @@ def main():
         scene.cycles.samples = 12
         compare_modes(scene, out, (1280, 960))
     else:
-        {"state": state, "undo": undo, "sizes": dimensions, "thumbnails": thumbnails}[mode](scene, out)
+        {"state": state, "undo": undo, "sizes": dimensions, "thumbnails": thumbnails, "selection": preset_selection}[mode](scene, out)
     announce(f"PASS {mode} Blender {bpy.app.version_string} {bpy.app.build_hash.decode()}")
 
 

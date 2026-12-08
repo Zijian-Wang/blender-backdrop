@@ -4,7 +4,7 @@ import math
 
 import bpy
 
-from . import presets
+from . import light_field, presets
 
 
 TAG = "backdrop_graph_version"
@@ -15,7 +15,7 @@ def effect_for(scene):
     settings = scene.backdrop
     candidates = [
         effect for effect in scene.compositor_effects
-        if effect.node_group and effect.node_group.get(TAG) in (1, VERSION)
+        if effect.node_group and effect.node_group.get(TAG) in (1, VERSION, light_field.VERSION)
     ]
     return next((effect for effect in candidates if effect.name == settings.effect_name),
                 candidates[0] if len(candidates) == 1 else None)
@@ -189,6 +189,21 @@ def sync(scene):
     if effect is None:
         return
     settings = scene.backdrop
+    tree = effect.node_group
+    if settings.background_style == "LIGHT_FIELD":
+        if tree.get(TAG) != light_field.VERSION or tree.get(light_field.TOPOLOGY) != light_field.topology(settings):
+            effect.node_group = light_field.build_group(settings, TAG)
+            if tree.get(TAG) != light_field.VERSION:
+                settings.gradient_group = tree
+            elif tree.users == 0:
+                bpy.data.node_groups.remove(tree)
+        set_inputs(effect, light_field.field_inputs(scene, settings))
+        return
+    if tree.get(TAG) == light_field.VERSION:
+        effect.node_group = settings.gradient_group or build_group()
+        settings.gradient_group = None
+        if tree.users == 0:
+            bpy.data.node_groups.remove(tree)
     inputs = gradient_inputs(scene, settings)
     influence = 0
     look = presets.BY_KEY.get(settings.curve_key)

@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+id = "backdrop"
+version = "1.1.0"
+name = "Backdrop"
+tagline = "Compose product gradients and studio HDRI in camera view"
+maintainer = "Backdrop contributors"
+type = "add-on"
+tags = ["Compositing", "Camera", "Lighting", "Render"]
+blender_version_min = "5.3.0"
+blender_version_max = "5.4.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Open local HDR and OpenEXR environment images chosen by the user"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc"]

@@ -14,7 +14,7 @@ from bpy.props import (
 from bpy.types import Operator, Panel, PropertyGroup, UIList
 from bpy_extras.io_utils import ImportHelper
 
-from . import compositor, environment, presets
+from . import compositor, environment, field_editor, light_field, presets
 
 
 ENGINES = {"BLENDER_EEVEE", "CYCLES"}
@@ -89,6 +89,17 @@ class BACKDROP_PG_Scene(PropertyGroup):
     enabled: BoolProperty(options={"HIDDEN"})
     curve_key: StringProperty(options={"HIDDEN"})
     effect_name: StringProperty(options={"HIDDEN"})
+    background_style: EnumProperty(
+        name="Background", items=(
+            ("GRADIENT", "Gradient", "Use a Backdrop gradient and its presets"),
+            ("LIGHT_FIELD", "Light Field", "Place color sources directly in the camera frame"),
+        ), default="GRADIENT", update=update_gradient, options=set(),
+    )
+    gradient_group: PointerProperty(type=bpy.types.NodeTree, options={"HIDDEN"})
+    base_color: light_field.color("Base Color", (0.022, 0.032, 0.053))
+    base_brightness: light_field.brightness()
+    light_sources: CollectionProperty(type=light_field.BACKDROP_PG_LightSource)
+    light_source_index: IntProperty(name="Active Source", default=0, min=0, options=set())
     original_film: BoolProperty(options={"HIDDEN"})
     original_compositing: BoolProperty(options={"HIDDEN"})
     isolated_effects: CollectionProperty(type=BACKDROP_PG_EffectState)
@@ -251,6 +262,10 @@ def disable(scene):
         scene.compositor_effects.remove(effect)
         if tree.users == 0:
             bpy.data.node_groups.remove(tree)
+    gradient = settings.gradient_group
+    settings.gradient_group = None
+    if gradient is not None and gradient.users == 0:
+        bpy.data.node_groups.remove(gradient)
     scene.render.film_transparent = settings.original_film
     scene.render.use_compositing = settings.original_compositing
     settings.enabled = False
@@ -514,6 +529,19 @@ class BACKDROP_PT_Camera(Panel):
                 layout.label(text="Upstream effects must preserve alpha.", icon="INFO")
                 layout.operator("backdrop.stack", icon="NODETREE")
 
+        layout.prop(settings, "background_style", expand=True)
+        if settings.background_style == "LIGHT_FIELD":
+            field_editor.draw_panel(layout, context, settings)
+        else:
+            self.draw_gradient(layout, context, settings, sidebar_width)
+        if settings.mode == "HDRI":
+            self.draw_hdri(layout, settings, sidebar_width)
+        if settings.background_style == "GRADIENT":
+            draw_custom(layout, settings)
+        layout.operator("backdrop.disable", icon="LOOP_BACK")
+
+    @staticmethod
+    def draw_gradient(layout, context, settings, sidebar_width):
         heading = layout.row()
         heading.label(text="Presets")
         if settings.factory_index >= 0:
@@ -551,26 +579,24 @@ class BACKDROP_PT_Camera(Panel):
         box.prop(settings, "position", slider=True)
         box.prop(settings, "width", text="Width", slider=True)
 
-        if settings.mode == "HDRI":
-            box = layout.box()
-            if sidebar_width < 265:
-                box.label_multiline(text="Changes lighting and reflections.", icon="INFO", max_lines=2)
-            else:
-                box.label(text="Changes lighting and reflections.", icon="INFO")
-            row = box.row(align=True)
-            row.prop(settings, "hdri_image", text="")
-            row.operator("backdrop.open_hdri", text="", icon="FILE_FOLDER")
-            if settings.hdri_image and (sidebar_width < 265 or len(settings.hdri_image.name) > 24):
-                box.label_multiline(text=settings.hdri_image.name, max_lines=3)
-            if not settings.hdri_image:
-                box.label(text="Choose an environment to replace the World.")
-            controls = box.column()
-            controls.enabled = settings.hdri_image is not None
-            controls.prop(settings, "hdri_rotation")
-            controls.prop(settings, "hdri_strength")
-
-        draw_custom(layout, settings)
-        layout.operator("backdrop.disable", icon="LOOP_BACK")
+    @staticmethod
+    def draw_hdri(layout, settings, sidebar_width):
+        box = layout.box()
+        if sidebar_width < 265:
+            box.label_multiline(text="Changes lighting and reflections.", icon="INFO", max_lines=2)
+        else:
+            box.label(text="Changes lighting and reflections.", icon="INFO")
+        row = box.row(align=True)
+        row.prop(settings, "hdri_image", text="")
+        row.operator("backdrop.open_hdri", text="", icon="FILE_FOLDER")
+        if settings.hdri_image and (sidebar_width < 265 or len(settings.hdri_image.name) > 24):
+            box.label_multiline(text=settings.hdri_image.name, max_lines=3)
+        if not settings.hdri_image:
+            box.label(text="Choose an environment to replace the World.")
+        controls = box.column()
+        controls.enabled = settings.hdri_image is not None
+        controls.prop(settings, "hdri_rotation")
+        controls.prop(settings, "hdri_strength")
 
 
 def sync_aspect(scene):
@@ -604,6 +630,7 @@ def populate_factory_cards():
 
 @persistent
 def on_load(_unused):
+    field_editor.close_editors()
     subscribe_output()
     populate_factory_cards()
     on_output_change()
@@ -615,7 +642,9 @@ def before_render(scene):
 
 
 CLASSES = (
-    BACKDROP_PG_FactoryCard, BACKDROP_PG_Preset, BACKDROP_PG_EffectState, BACKDROP_PG_Scene,
+    BACKDROP_PG_FactoryCard, BACKDROP_PG_Preset, BACKDROP_PG_EffectState,
+    light_field.BACKDROP_PG_LightSource, BACKDROP_PG_Scene,
+    *field_editor.CLASSES,
     BACKDROP_OT_Enable, BACKDROP_OT_Disable, BACKDROP_OT_Stack, BACKDROP_OT_Preview,
     BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_OT_LoadHDRI, BACKDROP_UL_Factory, BACKDROP_PT_Camera,
 )
@@ -642,6 +671,7 @@ def register():
 
 def unregister():
     global PREVIEWS
+    field_editor.close_editors()
     bpy.app.handlers.render_init.remove(before_render)
     bpy.app.handlers.load_post.remove(on_load)
     bpy.msgbus.clear_by_owner(BUS_OWNER)

@@ -15,6 +15,8 @@ from studio import extension, render, set_size, studio
 def add(scene, kind, **properties):
     assert bpy.ops.backdrop.light_source(action=kind) == {"FINISHED"}
     source = scene.backdrop.light_sources[-1]
+    if kind == "LOCAL":
+        source.edge_profile = "LEGACY"
     for name, value in properties.items():
         setattr(source, name, value)
 

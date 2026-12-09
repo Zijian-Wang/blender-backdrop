@@ -56,7 +56,12 @@ class BACKDROP_OT_LightSource(Operator):
                 source.name = f"{label} {number}"
                 number += 1
             settings.light_source_index = len(sources) - 1
-            source.kind = self.action
+            if self.action == "LOCAL":
+                source.shape = 0.35
+                source.softness = 0.85
+                source.edge_profile = "WASH"
+            else:
+                source.kind = self.action
         compositor.sync(scene)
         return {"FINISHED"}
 
@@ -96,6 +101,7 @@ def draw_panel(layout, context, settings):
     controls.prop(source, "size", text="Width" if source.kind == "LOCAL" else "Transition Width", index=0)
     if source.kind == "LOCAL":
         controls.prop(source, "size", text="Height", index=1)
+        controls.prop(source, "edge_profile")
         controls.prop(source, "shape", slider=True)
         controls.prop(source, "softness", slider=True)
     controls.prop(source, "color")
@@ -134,27 +140,43 @@ class Guide:
         if source.kind == "RAMP":
             self.build_ramp()
         else:
-            self.build_local(source.shape)
+            self.build_local(source)
 
     def point(self, x, y):
         offset = x * self.x_axis + y * self.y_axis
         return self.center + Vector(tuple(value * unit for value, unit in zip(offset, self.frame.unit)))
 
-    def build_local(self, shape):
+    def build_local(self, source):
         outline = []
-        for step in range(65):
-            angle = step * math.tau / 64
-            x, y = math.cos(angle), math.sin(angle)
-            radius = 1 / ((1 - shape) * max(abs(x), abs(y)) + shape)
-            outline.append(self.point(self.half_width * x * radius, self.half_height * y * radius))
         width, height = self.half_width, self.half_height
-        self.lines = list(zip(outline, outline[1:]))
+        shape = source.shape
+        legacy = source.edge_profile == "LEGACY"
+        if legacy:
+            for step in range(64):
+                angle = step * math.tau / 64
+                x, y = math.cos(angle), math.sin(angle)
+                radius = 1 / ((1 - shape) * max(abs(x), abs(y)) + shape)
+                outline.append(self.point(width * x * radius, height * y * radius))
+        else:
+            (core_x, core_y), (radius_x, radius_y) = light_field.rounded_box(source.size, shape, wash=source.edge_profile == "WASH")
+            for quadrant, (sign_x, sign_y) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+                for step in range(17):
+                    angle = (quadrant + step / 16) * math.pi / 2
+                    outline.append(self.point(
+                        sign_x * core_x + radius_x * math.cos(angle),
+                        sign_y * core_y + radius_y * math.sin(angle),
+                    ))
+        self.lines = list(zip(outline, outline[1:] + outline[:1]))
         rotate = self.point(0, height + self.rotate_offset)
         self.lines.append((self.point(0, height), rotate))
         self.grips.append(("ROTATE", rotate, (0, 0)))
         for x, y in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)):
-            border = 1 / (1 - shape + shape * math.hypot(x, y))
+            border = 1 / (1 - shape + shape * math.hypot(x, y)) if legacy else 1
             self.grips.append(("SIZE", self.point(x * width * border, y * height * border), (x, y)))
+            if not legacy and x and y and shape:
+                corner = self.point(x * (core_x + radius_x / math.sqrt(2)),
+                                    y * (core_y + radius_y / math.sqrt(2)))
+                self.lines.append((corner, self.point(x * width, y * height)))
 
     def build_ramp(self):
         width = self.half_width
@@ -189,7 +211,9 @@ class Drag:
         elif self.action == "SIZE":
             delta = frame.offset(mouse - self.mouse)
             x, y = self.axes
-            border = 1 / (1 - source.shape + source.shape * math.hypot(x, y)) if x and y else 1
+            border = 1
+            if x and y and source.edge_profile == "LEGACY":
+                border = 1 / (1 - source.shape + source.shape * math.hypot(x, y))
             source.size = (
                 self.size[0] + 2 * x * delta.dot(self.guide.x_axis) / border,
                 self.size[1] + 2 * y * delta.dot(self.guide.y_axis) / border,

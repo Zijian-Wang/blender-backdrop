@@ -782,6 +782,8 @@ class BACKDROP_OT_BrowsePresets(Operator):
         settings = context.scene.backdrop
         last = (len(preset_browser_items(settings)) - 1) // self.page_size
         settings.preset_page = max(0, min(last, min(settings.preset_page, last) + self.offset))
+        if context.region:
+            context.region.tag_redraw()
         return {"FINISHED"}
 
 

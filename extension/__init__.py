@@ -568,7 +568,7 @@ def draw_ramp_presets(layout, settings, sidebar_width):
     scale = min(8.0, max(1.5, (sidebar_width - 35.0) / (20.0 * columns)))
     for offset in range(0, len(presets.LOOKS), columns):
         # Recover the visual breathing room between rows, not inside a tile.
-        layout.separator(factor=scale * 0.22, type="SPACE")
+        layout.separator(factor=max(0.0, scale * 0.22 - 0.24), type="SPACE")
         cells = layout.row(align=False)
         for column, look in enumerate(presets.LOOKS[offset:offset + columns]):
             remaining = columns - column
@@ -587,9 +587,9 @@ def draw_ramp_presets(layout, settings, sidebar_width):
                 thumb.template_icon(icon_value=preview.icon_id, scale=scale)
             name = look.name_zh if bpy.app.translations.locale.startswith("zh") else look.name
             action = card.row(align=True)
-            action.scale_y = 0.50
+            action.scale_y = 0.82
             button = action.operator(
-                "backdrop.apply_factory", text=name, translate=False, emboss=False,
+                "backdrop.apply_factory", text=name, translate=False,
                 depress=active_look == look,
             )
             button.key = look.key

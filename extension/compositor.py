@@ -236,9 +236,6 @@ def sync(scene):
         configure_curve(effect, look, anchors)
         # Keep the entire profile when changing framing. For colour edits,
         # smoothly return to regular three-stop mixing as the edit grows.
-        change = max(abs(v - base) / max(.12, max(anchor))
-                     for field, anchor in zip(fields, anchors)
-                     for v, base in zip(getattr(settings, field), anchor))
-        influence = max(0, 1 - change) ** 2
+        influence = presets.palette_influence(settings, anchors)
     inputs["Curve Influence"] = influence
     set_inputs(effect, inputs)

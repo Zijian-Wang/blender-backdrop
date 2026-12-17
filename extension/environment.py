@@ -4,6 +4,8 @@ import math
 
 import bpy
 
+from . import presets
+
 
 def build_world():
     world = bpy.data.worlds.new("Backdrop · Gradient")
@@ -75,6 +77,7 @@ def sync(scene):
         scene.world = world
 
     nodes = world.node_tree.nodes
+    nodes["Background"].inputs["Strength"].default_value = presets.world_strength(settings)
     scale = 0.5 / settings.width
     nodes["Gradient axis"].inputs[1].default_value = (
         math.cos(settings.angle) * scale, math.sin(settings.angle) * scale, 0,

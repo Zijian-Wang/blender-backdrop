@@ -63,7 +63,7 @@ def check_render(scene, directory):
 def check_panel(scene, *, ready):
     rows = []
     panel = extension.BACKDROP_PT_Camera
-    owner = SimpleNamespace(layout=Layout(rows), draw_gradient=panel.draw_gradient, draw_ramp=panel.draw_ramp)
+    owner = SimpleNamespace(layout=Layout(rows), draw_ramp=panel.draw_ramp)
     context = SimpleNamespace(
         scene=scene, area=SimpleNamespace(as_pointer=lambda: 0), region=SimpleNamespace(width=260),
         preferences=SimpleNamespace(system=SimpleNamespace(ui_scale=1)), window_manager=bpy.context.window_manager,

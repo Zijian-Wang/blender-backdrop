@@ -212,7 +212,7 @@ RAMP_GEOMETRY = ("use_middle", "angle", "position", "width")
 
 
 def unified_preview(settings):
-    return settings.unified_ramp and settings.background_style == "GRADIENT"
+    return settings.background_style == "GRADIENT"
 
 
 def selected_ramp(settings):
@@ -243,7 +243,7 @@ def ramp_is_edited(settings):
 
 
 def ramp_can_save(settings):
-    return settings.preset_detached or ramp_is_edited(settings)
+    return not any(selected_ramp(settings)) or ramp_is_edited(settings)
 
 
 def apply_factory(scene, key):
@@ -924,19 +924,26 @@ def draw_ramp_presets(layout, context, settings, sidebar_width):
     return active_custom is not None or active_look is not None
 
 
-def draw_custom(layout, settings):
-    header, body = layout.panel("backdrop_custom_presets", default_closed=True)
-    header.label(text="Custom Ramp Presets" if settings.unified_ramp else "Custom Presets")
-    if body is None:
-        return
-    if len(settings.saved_presets):
-        body.template_list("UI_UL_list", "backdrop", settings, "saved_presets", settings, "preset_index", rows=2)
-    row = body.row(align=True)
-    row.operator("backdrop.custom_preset", text="Save As", icon="ADD").action = "SAVE"
-    if len(settings.saved_presets) > settings.preset_index:
-        row.operator("backdrop.custom_preset", text="Apply").action = "APPLY"
-        row.operator("backdrop.custom_preset", text="", icon="GREASEPENCIL").action = "RENAME"
-        row.operator("backdrop.custom_preset", text="", icon="TRASH").action = "DELETE"
+class BACKDROP_OT_UseRamp(Operator):
+    bl_idname = "backdrop.use_ramp"
+    bl_label = "Switch to Ramp"
+    bl_description = "Use the saved Ramp settings instead of the older background"
+    bl_options = {"INTERNAL", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        scene = context.scene
+        return bool(scene and scene.is_editable and scene.backdrop.enabled
+                    and scene.backdrop.background_style == "LIGHT_FIELD")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event, message="This changes the scene's background.")
+
+    def execute(self, context):
+        scene = context.scene
+        scene.backdrop.background_style = "GRADIENT"
+        refresh_browser_rows(scene)
+        return {"FINISHED"}
 
 
 class BACKDROP_PT_Camera(Panel):
@@ -977,61 +984,26 @@ class BACKDROP_PT_Camera(Panel):
                 layout.label(text="Upstream effects must preserve alpha.", icon="INFO")
                 layout.operator("backdrop.stack", icon="NODETREE")
 
-        if unified_preview(settings):
-            has_baseline = draw_ramp_presets(layout, context, settings, sidebar_width)
-            self.draw_ramp(layout, settings)
-            actions = layout.column(align=True)
-            save = actions.row()
-            save.enabled = ramp_can_save(settings)
-            save.operator("backdrop.custom_preset", text="Save Preset As").action = "SAVE"
-            restore = actions.row()
-            restore.enabled = has_baseline
-            restore.operator("backdrop.custom_preset", text="Restore Preset").action = "RESTORE"
+        if not unified_preview(settings):
+            layout.label(text="Saved background preserved", icon="INFO")
+            layout.operator("backdrop.use_ramp")
             layout.operator("backdrop.disable", text="Disable Backdrop", emboss=False)
             return
-        else:
-            # Existing Gradient and Light Field files keep their saved mode and controls.
-            layout.prop(settings, "background_style")
-            if settings.background_style == "LIGHT_FIELD":
-                field_editor.draw_panel(layout, context, settings)
-            else:
-                self.draw_gradient(layout, context, settings, sidebar_width)
-                draw_custom(layout, settings)
-        layout.operator("backdrop.disable", icon="LOOP_BACK")
-
-    @staticmethod
-    def draw_gradient(layout, context, settings, sidebar_width):
-        heading, gallery = layout.panel("backdrop_gradient_presets", default_closed=False)
-        heading.label(text="Ramp Presets" if settings.unified_ramp else "Presets")
-        if settings.factory_index >= 0:
-            look = presets.LOOKS[settings.factory_index]
-            name = look.name_zh if bpy.app.translations.locale.startswith("zh") else look.name
-            selected = heading.row()
-            selected.alignment = "RIGHT"
-            selected.label(text=name, translate=False, icon="CHECKMARK")
-        cards = context.window_manager.backdrop_factory_cards
-        if gallery is not None and len(cards):
-            columns = 4 if sidebar_width >= 265 else 3 if sidebar_width >= 190 else 2
-            rows = (len(cards) + columns - 1) // columns
-            grid = gallery.row(align=True)
-            for index in range(columns):
-                column = grid.column(align=True)
-                column.scale_y = 2.0
-                column.template_list(
-                    "BACKDROP_UL_Factory", f"{columns}:{index}", context.window_manager,
-                    "backdrop_factory_cards", settings, "factory_index", item_dyntip_propname="name",
-                    rows=rows, maxrows=rows, sort_lock=True,
-                )
-        elif gallery is not None:
-            gallery.label(text="Loading presets…")
-
-        BACKDROP_PT_Camera.draw_ramp(layout, settings)
+        has_baseline = draw_ramp_presets(layout, context, settings, sidebar_width)
+        self.draw_ramp(layout, settings)
+        actions = layout.column(align=True)
+        save = actions.row()
+        save.enabled = ramp_can_save(settings)
+        save.operator("backdrop.custom_preset", text="Save Preset As").action = "SAVE"
+        restore = actions.row()
+        restore.enabled = has_baseline
+        restore.operator("backdrop.custom_preset", text="Restore Preset").action = "RESTORE"
+        layout.operator("backdrop.disable", text="Disable Backdrop", emboss=False)
 
     @staticmethod
     def draw_ramp(layout, settings):
         box = layout.box()
-        if unified_preview(settings):
-            box.label(text=ramp_heading(settings), translate=False)
+        box.label(text=ramp_heading(settings), translate=False)
         box.use_property_decorate = False
         for field in ("start", "middle", "end"):
             row = box.split(factor=0.45)
@@ -1044,20 +1016,9 @@ class BACKDROP_PT_Camera(Panel):
             swatch.prop(settings, field, text="")
         box.use_property_split = True
         box.prop(settings, "angle")
-        if unified_preview(settings):
-            box.prop(settings, "position", slider=True)
-            box.prop(settings, "width", text="Width", slider=True)
-            box.prop(settings, "affect_object_lighting", text="Effect Object")
-            return
-        header, advanced = layout.panel("backdrop_gradient_advanced", default_closed=True)
-        header.label(text="Advanced · Lighting" if settings.affect_object_lighting else "Advanced")
-        if advanced is not None:
-            advanced.use_property_split = True
-            advanced.use_property_decorate = False
-            advanced.prop(settings, "position", slider=True)
-            advanced.prop(settings, "width", text="Width", slider=True)
-            advanced.prop(settings, "affect_object_lighting",
-                          text="Affect Object Lighting (Ramp)" if settings.unified_ramp else "Affect Object Lighting")
+        box.prop(settings, "position", slider=True)
+        box.prop(settings, "width", text="Width", slider=True)
+        box.prop(settings, "affect_object_lighting", text="Effect Object")
 
 
 def sync_aspect(scene):
@@ -1116,7 +1077,7 @@ CLASSES = (
     *field_editor.CLASSES,
     BACKDROP_OT_Enable, BACKDROP_OT_Disable, BACKDROP_OT_Stack, BACKDROP_OT_RepairOutput, BACKDROP_OT_Preview,
     BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_OT_BrowsePresets, BACKDROP_UL_Factory,
-    BACKDROP_UL_PresetBrowser, BACKDROP_MT_SavedRamp, BACKDROP_PT_Camera,
+    BACKDROP_UL_PresetBrowser, BACKDROP_MT_SavedRamp, BACKDROP_OT_UseRamp, BACKDROP_PT_Camera,
 )
 
 

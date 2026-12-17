@@ -58,7 +58,7 @@ def main():
 
     def draw():
         rows = []
-        owner = SimpleNamespace(layout=Layout(rows), draw_gradient=panel.draw_gradient, draw_ramp=panel.draw_ramp)
+        owner = SimpleNamespace(layout=Layout(rows), draw_ramp=panel.draw_ramp)
         panel.draw(owner, context)
         return rows
 
@@ -205,12 +205,31 @@ def main():
     context.window_manager = bpy.context.window_manager
     context.space_data.camera = scene.camera
 
-    # A pre-existing Light Field still has its own independent controls and can add a ramp.
+    # Older Gradient files also open directly in the Ramp UI, with no change to a saved color.
     settings.unified_ramp = False
+    original_color = tuple(settings.start)
+    assert label() == ["Ramp Settings - Second Ramp"]
+    assert tuple(settings.start) == original_color
+    assert not any(row[:2] == ("prop", "background_style") for row in draw())
+
+    # Older Light Field still opens without changing its appearance or deleting sources.
     settings.background_style = "LIGHT_FIELD"
     assert bpy.ops.backdrop.light_source(action="LOCAL") == {"FINISHED"}
     assert bpy.ops.backdrop.light_source(action="RAMP") == {"FINISHED"}
-    assert any(row[:2] == ("menu", "BACKDROP_MT_light_field_more") for row in draw())
+    rows = draw()
+    assert any(row[:2] == ("operator", "backdrop.use_ramp") for row in rows)
+    assert not any(row[0] in {"menu", "list"} or row[:2] in {
+        ("operator", "backdrop.light_source"), ("prop", "background_style")
+    } for row in rows)
+    with TemporaryDirectory(prefix="backdrop-legacy-field-") as folder:
+        path = str(Path(folder) / "legacy.blend")
+        assert bpy.ops.wm.save_as_mainfile(filepath=path) == {"FINISHED"}
+        assert bpy.ops.wm.open_mainfile(filepath=path) == {"FINISHED"}
+        settings = bpy.context.scene.backdrop
+        assert settings.background_style == "LIGHT_FIELD" and len(settings.light_sources) == 2
+        assert bpy.ops.backdrop.use_ramp() == {"FINISHED"}
+        assert settings.background_style == "GRADIENT" and len(settings.light_sources) == 2
+        assert tuple(settings.start) == original_color
     print("DIRECT RAMP PRESETS PASS", flush=True)
 
 

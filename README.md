@@ -1,4 +1,4 @@
-# Backdrop for Blender 1.1
+# Backdrop for Blender 1.2
 
 在 Blender 相机侧栏为产品添加程序化渐变。十二张纯渐变卡点图即应用，也可以保存、改名和删除当前场景的自定义预设。默认保留原有的 World 布光与反射。勾选 **Affect Object Lighting** 后，渐变色也会照亮场景并出现在反射中。
 
@@ -44,7 +44,7 @@
 
 ```bash
 blender -b --command extension build --source-dir extension
-blender -b --command extension validate backdrop-1.1.0.zip
+blender -b --command extension validate backdrop-1.2.0.zip
 ```
 
 扩展源代码采用 GPL-3.0-or-later。

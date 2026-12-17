@@ -42,13 +42,15 @@ class BACKDROP_PG_LightSource(PropertyGroup):
             ("RAMP", "Directional Ramp", "A linear transition toward the arrow"),
         ), options=set(), update=update,
     )
+    # Hidden from the panel. Stable enum values and the implicit LEGACY default
+    # preserve scenes saved before Soft Wash (including missing ID properties).
     edge_profile: EnumProperty(
         name="Edge Profile", items=(
             ("LEGACY", "Original Inward", "Original inward falloff, retained for saved light fields"),
             ("OUTER", "Outer Feather", "Keep the full-strength outline and fade outward by distance"),
             ("GAUSSIAN", "Gaussian", "Blur the shape in both directions like a softbox"),
             ("WASH", "Soft Wash", "A broad, continuous glow that spreads beyond the shape guide"),
-        ), default="LEGACY", options=set(), update=update,
+        ), default="LEGACY", options={"HIDDEN"}, update=update,
     )
     center: FloatVectorProperty(
         name="Center", description="Position in the camera frame from the lower left",
@@ -310,16 +312,8 @@ class Graph:
         return weight, self.vector("SCALE", inputs[f"{prefix} RGB"], weight, label="Weighted scene-linear RGB")
 
 
-def build_group(settings, tag):
-    tree = bpy.data.node_groups.new("Backdrop · Light Field", "CompositorNodeTree")
-    tree[tag] = VERSION
-    tree[TOPOLOGY] = topology(settings)
-    tree.allow_usage_in_scene_compositor_effect = True
-    tree.description = "Weighted scene-linear light field behind the premultiplied scene image."
-    graph = Graph(tree)
-    graph.socket("Image", "NodeSocketColor")
+def source_sockets(graph, settings):
     graph.socket("Frame", "NodeSocketVector")
-    graph.socket("Base", "NodeSocketVector")
     for index, source in enumerate(settings.light_sources, 1):
         prefix = f"Source {index}"
         for suffix in ("Center", "X Axis", "RGB"):
@@ -339,16 +333,16 @@ def build_group(settings, tag):
             for suffix in ("Core", "Radii"):
                 graph.socket(f"{prefix} {suffix}", "NodeSocketVector")
             graph.socket(f"{prefix} Soft Edge", "NodeSocketFloat")
-    graph.socket("Image", "NodeSocketColor", "OUTPUT")
-    inputs = graph.node("NodeGroupInput", "Scene image and light field parameters").outputs
 
-    background = inputs["Base"]
+
+def blend_sources(graph, settings, inputs, background, *, y_offset=0):
+    tree = graph.tree
     if len(settings.light_sources):
         coordinates = graph.node("CompositorNodeImageCoordinates", "Full camera image coordinates")
         graph.connect(inputs["Image"], coordinates.inputs["Image"])
         contributions = []
         for index, source in enumerate(settings.light_sources, 1):
-            graph.cursor = 410, -440 * (index - 1)
+            graph.cursor = 410, y_offset - 440 * (index - 1)
             contributions.append(graph.source(coordinates.outputs["Normalized"], inputs, source_profile(source), index))
         graph.cursor = max(node.location.x for node in tree.nodes) + 220, 130
         weight, color = contributions[0]
@@ -360,6 +354,23 @@ def build_group(settings, tag):
         background = graph.vector("ADD", graph.vector("SCALE", color, scale),
                                   graph.vector("SCALE", background, base_weight), label="Opaque light field")
 
+    return background
+
+
+def build_group(settings, tag):
+    tree = bpy.data.node_groups.new("Backdrop · Light Field", "CompositorNodeTree")
+    tree[tag] = VERSION
+    tree[TOPOLOGY] = topology(settings)
+    tree.allow_usage_in_scene_compositor_effect = True
+    tree.description = "Weighted scene-linear light field behind the premultiplied scene image."
+    graph = Graph(tree)
+    graph.socket("Image", "NodeSocketColor")
+    graph.socket("Base", "NodeSocketVector")
+    source_sockets(graph, settings)
+    graph.socket("Image", "NodeSocketColor", "OUTPUT")
+    inputs = graph.node("NodeGroupInput", "Scene image and light field parameters").outputs
+
+    background = blend_sources(graph, settings, inputs, inputs["Base"])
     over = graph.node("CompositorNodeAlphaOver", "Premultiplied foreground over the light field")
     graph.connect(background, over.inputs["Background"])
     graph.connect(inputs["Image"], over.inputs["Foreground"])

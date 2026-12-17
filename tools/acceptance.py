@@ -8,7 +8,7 @@ import bpy
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from studio import extension, render, set_size, studio, studio_hdri
+from studio import extension, render, set_size, studio
 
 
 def announce(message):
@@ -46,19 +46,15 @@ def compare_modes(scene, out, quality):
     render(scene, out / "04-background-saffron.png")
     assert scene.world == original
 
-    choose(scene, mode="HDRI", hdri_image=studio_hdri(out, "test-softboxes"), hdri_strength=1.35)
-    render(scene, out / "05-background-hdri.exr")
-    render(scene, out / "05-background-hdri.png")
-    choose(scene, hdri_rotation=math.radians(112))
-    render(scene, out / "06-hdri-rotation.exr")
-    render(scene, out / "06-hdri-rotation.png")
-    choose(scene, hdri_strength=0.20)
-    render(scene, out / "07-hdri-strength.exr")
-    render(scene, out / "07-hdri-strength.png")
-    choose(scene, hdri_image=studio_hdri(out, "test-color-wash", warm=True), hdri_strength=1.35)
-    render(scene, out / "08-hdri-image.exr")
-    render(scene, out / "08-hdri-image.png")
-    choose(scene, mode="BACKGROUND")
+    assert not scene.backdrop.affect_object_lighting
+    choose(scene, affect_object_lighting=True)
+    render(scene, out / "05-lit-saffron.exr")
+    render(scene, out / "05-lit-saffron.png")
+    extension.apply_factory(scene, "mist")
+    render(scene, out / "06-lit-ice-mist.exr")
+    render(scene, out / "06-lit-ice-mist.png")
+    extension.apply_factory(scene, "saffron")
+    choose(scene, affect_object_lighting=False)
     assert scene.world == original
     render(scene, out / "09-return-to-background.exr")
     extension.disable(scene)
@@ -91,20 +87,19 @@ def compare_modes(scene, out, quality):
     announce(f"{scene.render.engine} opaque interior {inner.sum()} px; background swap max {products_error:.8f}; "
              f"foreground max {foreground_error:.8f}; {edge.sum()} fractional edges max {edge_error:.8f}; alpha 1")
 
-    hdri, rotated, dimmed, other_map = [exr(out / f"{n}.exr") for n in (
-        "05-background-hdri", "06-hdri-rotation", "07-hdri-strength", "08-hdri-image",
-    )]
+    lit_warm = exr(out / "05-lit-saffron.exr")
+    lit_cool = exr(out / "06-lit-ice-mist.exr")
+    for before, after in ((warm, lit_warm), (cool, lit_cool)):
+        assert np.max(np.abs(before[clear] - after[clear])) < 2e-6
     x = np.indices(alpha.shape, sparse=True)[1]
     metal = inner & (x < alpha.shape[1] * 0.50)
     matte = inner & (x > alpha.shape[1] * 0.57)
-    for name, before, after in (("enable", warm, hdri), ("rotation", hdri, rotated),
-                                ("strength", rotated, dimmed), ("map", hdri, other_map)):
-        assert np.max(np.abs(before[clear] - after[clear])) < 2e-6
+    for name, before, after in (("enable", warm, lit_warm), ("change preset", lit_warm, lit_cool)):
         assert metal.any() and matte.any()
         metal_delta = np.mean(np.abs(before[metal, :3] - after[metal, :3]))
         matte_delta = np.mean(np.abs(before[matte, :3] - after[matte, :3]))
         assert metal_delta > 0.001 and matte_delta > 0.001, (name, metal_delta, matte_delta)
-        announce(f"{scene.render.engine} HDRI {name}: mean |delta| metal={metal_delta:.5f} matte={matte_delta:.5f}, gradient unchanged")
+        announce(f"{scene.render.engine} gradient lighting {name}: mean |delta| metal={metal_delta:.5f} matte={matte_delta:.5f}")
     reverted = exr(out / "09-return-to-background.exr")
     restored = exr(out / "10-restored-original.exr")
     assert np.max(np.abs(reverted - warm)) < 2e-6
@@ -154,7 +149,7 @@ def state(scene, out):
     assert shared.deep_hash == digest and scene.compositor_effects.active == opaque
 
     settings = scene.backdrop
-    choose(scene, mode="HDRI", hdri_image=studio_hdri(out, "state-softboxes"), hdri_strength=1.8)
+    choose(scene, affect_object_lighting=True)
     extension.apply_factory(scene, "mist")
     effect = extension.compositor.effect_for(scene)
     group = effect.node_group
@@ -177,9 +172,8 @@ def state(scene, out):
     assert copy.world == scene.world and copy.backdrop.original_world == original
     assert copy.compositor_effects[0].node_group == shared
     extension.apply_factory(copy, "blush")
-    copy.backdrop.hdri_strength = 0.24
     assert scene.world != copy.world
-    assert scene.world.node_tree.nodes["Backdrop Strength"].inputs["Strength"].default_value > 1.7
+    assert tuple(scene.world.node_tree.nodes["Gradient stops"].color_ramp.elements[0].color) == source_inputs
     assert tuple(value(scene, "Start")) == source_inputs and tuple(value(copy, "Start")) != source_inputs
     extension.disable(copy)
     assert copy.world == original and not copy.render.film_transparent
@@ -196,7 +190,7 @@ def state(scene, out):
     assert bpy.ops.wm.open_mainfile(filepath=str(path)) == {"FINISHED"}
     scene = bpy.context.scene
     settings = scene.backdrop
-    assert settings.enabled and settings.mode == "HDRI" and settings.hdri_image.packed_file is not None
+    assert settings.enabled and settings.affect_object_lighting and scene.world == settings.gradient_world
     assert tuple(value(scene, "Start")) == source_inputs
     assert settings.saved_presets[0].name == "Silver Test"
     assert scene.world != settings.original_world
@@ -208,7 +202,7 @@ def state(scene, out):
     assert scene.compositor_effects[0].enable_for_render and scene.compositor_effects[0].enable_for_preview
     render(scene, out / "opaque-restored.exr")
     assert np.max(np.abs(exr(out / "opaque-before.exr") - exr(out / "opaque-restored.exr"))) < 1e-6
-    announce("native save/reopen, packed HDRI, custom preset CRUD and exact original compositor restoration")
+    announce("native save/reopen, gradient World, custom preset CRUD and exact original compositor restoration")
 
 
 def undo(scene, out):
@@ -234,12 +228,21 @@ def undo(scene, out):
     scene = bpy.context.scene
     assert tuple(value(scene, "Start")) == applied
 
+    scene.backdrop.affect_object_lighting = True
+    assert bpy.ops.ed.undo_push(message="Gradient lighting") == {"FINISHED"}
+    assert bpy.ops.ed.undo() == {"FINISHED"}
+    scene = bpy.context.scene
+    assert not scene.backdrop.affect_object_lighting and scene.world.name == "Studio original World"
+    assert bpy.ops.ed.redo() == {"FINISHED"}
+    scene = bpy.context.scene
+    assert scene.backdrop.affect_object_lighting and scene.world == scene.backdrop.gradient_world
     assert bpy.ops.backdrop.disable() == {"FINISHED"}
     assert bpy.ops.ed.undo_push(message="Restore") == {"FINISHED"}
     assert not scene.backdrop.enabled
     assert bpy.ops.ed.undo() == {"FINISHED"}
     scene = bpy.context.scene
     assert scene.backdrop.enabled and tuple(value(scene, "Start")) == applied
+    assert scene.world == scene.backdrop.gradient_world
     render(scene, out / "undo-result.png")
     announce("global undo/redo restored gradient edit, applied preset, and Disable and Restore")
 

@@ -11,8 +11,7 @@ from bpy.props import (
     BoolProperty, CollectionProperty, EnumProperty, FloatProperty,
     FloatVectorProperty, IntProperty, PointerProperty, StringProperty,
 )
-from bpy.types import Operator, Panel, PropertyGroup, UIList
-from bpy_extras.io_utils import ImportHelper
+from bpy.types import Menu, Operator, Panel, PropertyGroup, UIList
 
 from . import compositor, environment, field_editor, light_field, presets
 
@@ -39,11 +38,6 @@ def update_gradient(settings, _context):
     scene = settings.id_data
     if settings.enabled and scene.as_pointer() not in BATCH_SCENES:
         compositor.sync(scene)
-
-
-def update_environment(settings, _context):
-    scene = settings.id_data
-    if settings.enabled and scene.as_pointer() not in BATCH_SCENES:
         environment.sync(scene)
 
 
@@ -61,6 +55,23 @@ def get_factory_index(settings):
 def set_factory_index(settings, index):
     if settings.enabled and 0 <= index < len(presets.LOOKS):
         apply_factory(settings.id_data, presets.LOOKS[index].key)
+
+
+# Enum callback strings must outlive widget construction.
+GALLERY_ITEMS = ()
+
+def gallery_items(_settings, _context):
+    return GALLERY_ITEMS
+
+
+def gallery_index(settings):
+    key = settings.chosen_factory or settings.curve_key
+    return next((index for index, look in enumerate(presets.LOOKS, 1) if look.key == key), 1)
+
+
+def set_gallery_index(settings, index):
+    if settings.enabled and 1 <= index <= len(presets.LOOKS):
+        apply_factory(settings.id_data, presets.LOOKS[index - 1].key)
 
 
 class BACKDROP_PG_FactoryCard(PropertyGroup):
@@ -89,6 +100,14 @@ class BACKDROP_PG_Scene(PropertyGroup):
     enabled: BoolProperty(options={"HIDDEN"})
     curve_key: StringProperty(options={"HIDDEN"})
     effect_name: StringProperty(options={"HIDDEN"})
+    # Only freshly enabled scenes opt in. Existing .blends keep their prior path.
+    unified_ramp: BoolProperty(options={"HIDDEN"})
+    chosen_factory: StringProperty(options={"HIDDEN"})
+    chosen_custom: StringProperty(options={"HIDDEN"})
+    factory_gallery: EnumProperty(
+        name="Browse Presets", items=gallery_items, get=gallery_index, set=set_gallery_index,
+        options={"SKIP_SAVE"},
+    )
     background_style: EnumProperty(
         name="Background", items=(
             ("GRADIENT", "Gradient", "Use a Backdrop gradient and its presets"),
@@ -104,10 +123,12 @@ class BACKDROP_PG_Scene(PropertyGroup):
     original_compositing: BoolProperty(options={"HIDDEN"})
     isolated_effects: CollectionProperty(type=BACKDROP_PG_EffectState)
     original_world: PointerProperty(type=bpy.types.World, options={"HIDDEN"})
+    gradient_world: PointerProperty(type=bpy.types.World, options={"HIDDEN"})
+    # Retain the old pointer only to release overrides in existing .blend files.
     hdri_world: PointerProperty(type=bpy.types.World, options={"HIDDEN"})
     start: color_input("Start", presets.decode((248 / 255, 245 / 255, 237 / 255)))
-    end: color_input("End", presets.decode((191 / 255, 197 / 255, 201 / 255)))
     middle: color_input("Middle", (0.55, 0.55, 0.55))
+    end: color_input("End", presets.decode((191 / 255, 197 / 255, 201 / 255)))
     use_middle: BoolProperty(name="Middle Stop", update=update_gradient, options=set())
     angle: FloatProperty(
         name="Angle", subtype="ANGLE", default=radians(110), soft_min=-3.141593, soft_max=3.141593,
@@ -124,26 +145,10 @@ class BACKDROP_PG_Scene(PropertyGroup):
         description="Length of the transition relative to the projected frame",
         update=update_gradient, options=set(),
     )
-    mode: EnumProperty(
-        name="Mode", items=(
-            ("BACKGROUND", "Background Only", "Keep the scene World, illumination and reflections"),
-            ("HDRI", "Background + HDRI", "Override the scene World with the selected environment"),
-        ), default="BACKGROUND", update=update_environment, options=set(),
-    )
-    hdri_image: PointerProperty(
-        name="Environment", type=bpy.types.Image,
-        poll=lambda _self, image: image.source in {"FILE", "GENERATED"} and image.type == "IMAGE",
-        update=update_environment, options=set(),
-    )
-    hdri_rotation: FloatProperty(
-        name="Rotation", subtype="ANGLE", soft_min=-3.141593, soft_max=3.141593,
-        description="Rotate the environment around world Z",
-        update=update_environment, options=set(),
-    )
-    hdri_strength: FloatProperty(
-        name="Strength", min=0, soft_max=4, default=1,
-        description="Intensity of World lighting and reflections",
-        update=update_environment, options=set(),
+    affect_object_lighting: BoolProperty(
+        name="Affect Object Lighting", default=False,
+        description="Use the gradient as camera-aligned World lighting and reflections, keeping scene lights",
+        update=update_gradient, options=set(),
     )
     saved_presets: CollectionProperty(type=BACKDROP_PG_Preset)
     preset_index: IntProperty(default=0, min=0, options=set())
@@ -152,9 +157,51 @@ class BACKDROP_PG_Scene(PropertyGroup):
         options={"HIDDEN", "SKIP_SAVE"},
     )
 
+    def gradient_stops(self):
+        middle = self.middle if self.use_middle else tuple(
+            (start + end) * 0.5 for start, end in zip(self.start, self.end)
+        )
+        return (*self.start, 1.0), (*middle, 1.0), (*self.end, 1.0)
+
+
+RAMP_COLORS = ("start", "middle", "end")
+RAMP_GEOMETRY = ("use_middle", "angle", "position", "width")
+
+
+def unified_preview(settings):
+    return settings.unified_ramp and settings.background_style == "GRADIENT"
+
+
+def selected_ramp(settings):
+    if settings.chosen_custom:
+        entry = settings.saved_presets.get(settings.chosen_custom)
+        if entry is not None:
+            return entry, None
+    return None, presets.BY_KEY.get(settings.chosen_factory or settings.curve_key)
+
+
+def saved_values(entry):
+    return {**{key: tuple(presets.rna_float(value) for value in presets.decode(getattr(entry, key), entry.source_space))
+               for key in RAMP_COLORS},
+            **{key: getattr(entry, key) for key in RAMP_GEOMETRY}}
+
+
+def ramp_is_edited(settings):
+    entry, look = selected_ramp(settings)
+    if entry is None and look is None:
+        return False
+    original = saved_values(entry) if entry is not None else presets.values(look)
+    curve_key = entry.curve_key if entry is not None else look.key
+    return (settings.curve_key != curve_key
+            or any(tuple(getattr(settings, key)) != original[key] for key in RAMP_COLORS)
+            or any(getattr(settings, key) != original[key] for key in RAMP_GEOMETRY))
+
 
 def apply_factory(scene, key):
     settings = scene.backdrop
+    if unified_preview(settings):
+        settings.chosen_factory = key
+        settings.chosen_custom = ""
     with batch(scene):
         settings.curve_key = key
         for field, value in presets.values(presets.BY_KEY[key]).items():
@@ -167,22 +214,26 @@ def save_preset(settings, name):
     entry.name = name
     entry.source_space = "scene_linear"
     entry.curve_key = settings.curve_key
-    for field in ("start", "middle", "end", "use_middle", "angle", "position", "width"):
+    for field in (*RAMP_COLORS, *RAMP_GEOMETRY):
         setattr(entry, field, getattr(settings, field))
     settings.preset_index = len(settings.saved_presets) - 1
+    if unified_preview(settings):
+        settings.chosen_custom = entry.name
+        settings.chosen_factory = ""
 
 
 def apply_saved(scene, entry):
     if entry.source_space not in {"scene_linear", "sRGB"}:
         raise ValueError(f"Unsupported preset color space {entry.source_space}")
     settings = scene.backdrop
+    if unified_preview(settings):
+        settings.chosen_custom = entry.name
+        settings.chosen_factory = ""
+        settings.preset_index = settings.saved_presets.find(entry.name)
     with batch(scene):
         settings.curve_key = entry.curve_key
-        for field in ("start", "middle", "end"):
-            rgb = getattr(entry, field)
-            setattr(settings, field, presets.decode(rgb, entry.source_space))
-        for field in ("use_middle", "angle", "position", "width"):
-            setattr(settings, field, getattr(entry, field))
+        for field, value in saved_values(entry).items():
+            setattr(settings, field, value)
     update_gradient(settings, None)
 
 
@@ -238,10 +289,11 @@ def enable(scene, isolate=False):
         scene.render.film_transparent = True
         scene.render.use_compositing = True
         if first_use:
+            if settings.background_style == "GRADIENT":
+                settings.unified_ramp = True
             apply_factory(scene, "paper")
         else:
-            compositor.sync(scene)
-        environment.sync(scene)
+            update_gradient(settings, None)
     except Exception:
         disable(scene)
         remaining = bpy.data.node_groups.get(tree_name)
@@ -365,6 +417,11 @@ class BACKDROP_OT_Factory(Operator):
 
     key: StringProperty()
 
+    @classmethod
+    def description(cls, _context, properties):
+        look = presets.BY_KEY.get(properties.key)
+        return look.name if look is not None else cls.bl_label
+
     def execute(self, context):
         if self.key not in presets.BY_KEY or not context.scene.backdrop.enabled:
             return {"CANCELLED"}
@@ -380,6 +437,7 @@ class BACKDROP_OT_Preset(Operator):
     action: EnumProperty(items=(
         ("SAVE", "Save As", ""), ("APPLY", "Apply", ""),
         ("RENAME", "Rename", ""), ("DELETE", "Delete", ""),
+        ("RESTORE", "Restore Preset", ""),
     ))
     preset_name: StringProperty(name="Name")
 
@@ -387,6 +445,8 @@ class BACKDROP_OT_Preset(Operator):
         settings = context.scene.backdrop
         active = settings.saved_presets[settings.preset_index] if settings.preset_index < len(settings.saved_presets) else None
         if self.action == "SAVE":
+            if unified_preview(settings) and not ramp_is_edited(settings):
+                return {"CANCELLED"}
             self.preset_name = ""
             return context.window_manager.invoke_props_dialog(self)
         if self.action == "RENAME" and active is not None:
@@ -407,6 +467,23 @@ class BACKDROP_OT_Preset(Operator):
         index = settings.preset_index
         entries = settings.saved_presets
         entry = entries[index] if index < len(entries) else None
+        if self.action == "RESTORE":
+            entry, look = selected_ramp(settings)
+            if entry is not None:
+                try:
+                    apply_saved(scene, entry)
+                except ValueError as exc:
+                    self.report({"ERROR"}, str(exc))
+                    return {"CANCELLED"}
+            elif look is not None:
+                apply_factory(scene, look.key)
+            else:
+                return {"CANCELLED"}
+            return {"FINISHED"}
+        if self.action == "SAVE" and unified_preview(settings) and not ramp_is_edited(settings):
+            return {"CANCELLED"}
+        if self.action == "APPLY" and self.preset_name:
+            entry = entries.get(self.preset_name)
         if self.action != "SAVE" and entry is None:
             return {"CANCELLED"}
         if self.action in {"SAVE", "RENAME"}:
@@ -420,7 +497,10 @@ class BACKDROP_OT_Preset(Operator):
             if self.action == "SAVE":
                 save_preset(settings, name)
             else:
+                was_active = settings.chosen_custom == entry.name
                 entry.name = name
+                if was_active:
+                    settings.chosen_custom = name
         elif self.action == "APPLY":
             try:
                 apply_saved(scene, entry)
@@ -428,28 +508,10 @@ class BACKDROP_OT_Preset(Operator):
                 self.report({"ERROR"}, str(exc))
                 return {"CANCELLED"}
         else:
+            if settings.chosen_custom == entry.name:
+                settings.chosen_custom = ""
             entries.remove(index)
             settings.preset_index = max(0, min(index, len(entries) - 1))
-        return {"FINISHED"}
-
-
-class BACKDROP_OT_LoadHDRI(Operator, ImportHelper):
-    bl_idname = "backdrop.open_hdri"
-    bl_label = "Open HDRI"
-    bl_options = {"REGISTER", "UNDO"}
-
-    filter_glob: StringProperty(default="*.hdr;*.exr", options={"HIDDEN"})
-
-    def execute(self, context):
-        path = Path(bpy.path.abspath(self.filepath))
-        if path.suffix.lower() not in {".hdr", ".exr"}:
-            self.report({"ERROR"}, "Select a Radiance HDR or OpenEXR environment.")
-            return {"CANCELLED"}
-        try:
-            context.scene.backdrop.hdri_image = bpy.data.images.load(str(path), check_existing=True)
-        except RuntimeError as exc:
-            self.report({"ERROR"}, str(exc))
-            return {"CANCELLED"}
         return {"FINISHED"}
 
 
@@ -466,10 +528,10 @@ class BACKDROP_UL_Factory(UIList):
         look = presets.LOOKS[index]
         card = layout.column(align=True)
         card.alignment = "CENTER"
-        card.scale_y = 0.40
+        card.scale_y = 0.46
         preview = PREVIEWS.get(look.key) if PREVIEWS is not None else None
         if preview is not None:
-            card.template_icon(icon_value=preview.icon_id, scale=3.0)
+            card.template_icon(icon_value=preview.icon_id, scale=2.35)
         else:
             name = look.name_zh if bpy.app.translations.locale.startswith("zh") else look.name
             card.label(text=name, translate=False)
@@ -478,9 +540,75 @@ class BACKDROP_UL_Factory(UIList):
         pass
 
 
+class BACKDROP_MT_SavedRamp(Menu):
+    bl_idname = "BACKDROP_MT_saved_ramp"
+    bl_label = "Saved Presets"
+
+    def draw(self, context):
+        settings = context.scene.backdrop
+        for entry in settings.saved_presets:
+            button = self.layout.operator("backdrop.custom_preset", text=entry.name, translate=False)
+            button.action = "APPLY"
+            button.preset_name = entry.name
+
+
+def draw_ramp_presets(layout, settings, sidebar_width):
+    if GALLERY_ITEMS:
+        heading = layout.row(align=True)
+        heading.label(text="Ramp Presets")
+        browse = heading.row(align=True)
+        browse.alignment = "RIGHT"
+        browse.template_icon_view(settings, "factory_gallery", show_labels=True, scale=1.25, scale_popup=5.2)
+    else:
+        layout.label(text="Ramp Presets")
+    active_custom, active_look = selected_ramp(settings)
+    columns = 3 if sidebar_width >= 225 else 2
+    # Regular operator icons are fixed-size in Blender. Draw the actual PNG
+    # preview separately and keep its full-width Apply button immediately below.
+    scale = min(8.0, max(1.5, (sidebar_width - 35.0) / (20.0 * columns)))
+    for offset in range(0, len(presets.LOOKS), columns):
+        # Recover the visual breathing room between rows, not inside a tile.
+        layout.separator(factor=scale * 0.22, type="SPACE")
+        cells = layout.row(align=False)
+        for column, look in enumerate(presets.LOOKS[offset:offset + columns]):
+            remaining = columns - column
+            if remaining > 1:
+                split = cells.split(factor=1.0 / remaining, align=False)
+                tile = split.column(align=True)
+                cells = split.row(align=False)
+            else:
+                tile = cells.column(align=True)
+            card = tile.column(align=True)
+            preview = PREVIEWS.get(look.key) if PREVIEWS is not None else None
+            if preview is not None:
+                thumb = card.row(align=True)
+                thumb.alignment = "CENTER"
+                thumb.scale_y = 0.92
+                thumb.template_icon(icon_value=preview.icon_id, scale=scale)
+            name = look.name_zh if bpy.app.translations.locale.startswith("zh") else look.name
+            action = card.row(align=True)
+            action.scale_y = 0.50
+            button = action.operator(
+                "backdrop.apply_factory", text=name, translate=False, emboss=False,
+                depress=active_look == look,
+            )
+            button.key = look.key
+    if active_custom or active_look:
+        current = layout.row()
+        current.enabled = False
+        current.alignment = "RIGHT"
+        name = active_custom.name if active_custom else (
+            active_look.name_zh if bpy.app.translations.locale.startswith("zh") else active_look.name
+        )
+        current.label(text=name, translate=False)
+    if settings.saved_presets:
+        layout.menu(BACKDROP_MT_SavedRamp.bl_idname, icon="DOWNARROW_HLT")
+    return active_custom is not None or active_look is not None
+
+
 def draw_custom(layout, settings):
     header, body = layout.panel("backdrop_custom_presets", default_closed=True)
-    header.label(text="Custom Presets")
+    header.label(text="Custom Ramp Presets" if settings.unified_ramp else "Custom Presets")
     if body is None:
         return
     if len(settings.saved_presets):
@@ -509,13 +637,15 @@ class BACKDROP_PT_Camera(Panel):
         if not settings.enabled:
             layout.operator("backdrop.enable", icon="ADD")
             return
-        layout.prop(settings, "mode")
         sidebar_width = context.region.width / context.preferences.system.ui_scale
         view = context.space_data
-        if (view.region_3d.view_perspective != "CAMERA" or view.shading.type != "RENDERED"
-                or view.shading.use_compositor == "DISABLED" or not view.shading.use_scene_world_render
-                or not view.shading.use_scene_lights_render or view.camera != scene.camera):
-            layout.operator("backdrop.camera_preview", icon="CAMERA_DATA")
+        preview_active = (
+            view.region_3d.view_perspective == "CAMERA" and view.shading.type == "RENDERED"
+            and view.shading.use_compositor != "DISABLED" and view.shading.use_scene_world_render
+            and view.shading.use_scene_lights_render and view.camera == scene.camera
+        )
+        layout.operator("backdrop.camera_preview", text="Camera Preview",
+                        icon="CHECKMARK" if preview_active else "CAMERA_DATA")
         effect = compositor.effect_for(scene)
         if effect is None or not (effect.enable_for_preview and effect.enable_for_render
                                   and scene.render.use_compositing and scene.render.film_transparent):
@@ -529,21 +659,32 @@ class BACKDROP_PT_Camera(Panel):
                 layout.label(text="Upstream effects must preserve alpha.", icon="INFO")
                 layout.operator("backdrop.stack", icon="NODETREE")
 
-        layout.prop(settings, "background_style", expand=True)
-        if settings.background_style == "LIGHT_FIELD":
-            field_editor.draw_panel(layout, context, settings)
+        if unified_preview(settings):
+            has_baseline = draw_ramp_presets(layout, settings, sidebar_width)
+            self.draw_ramp(layout, settings)
+            actions = layout.column(align=True)
+            save = actions.row()
+            save.enabled = ramp_is_edited(settings)
+            save.operator("backdrop.custom_preset", text="Save Preset As").action = "SAVE"
+            restore = actions.row()
+            restore.enabled = has_baseline
+            restore.operator("backdrop.custom_preset", text="Restore Preset").action = "RESTORE"
+            layout.operator("backdrop.disable", text="Disable Backdrop", emboss=False)
+            return
         else:
-            self.draw_gradient(layout, context, settings, sidebar_width)
-        if settings.mode == "HDRI":
-            self.draw_hdri(layout, settings, sidebar_width)
-        if settings.background_style == "GRADIENT":
-            draw_custom(layout, settings)
+            # Existing Gradient and Light Field files keep their saved mode and controls.
+            layout.prop(settings, "background_style")
+            if settings.background_style == "LIGHT_FIELD":
+                field_editor.draw_panel(layout, context, settings)
+            else:
+                self.draw_gradient(layout, context, settings, sidebar_width)
+                draw_custom(layout, settings)
         layout.operator("backdrop.disable", icon="LOOP_BACK")
 
     @staticmethod
     def draw_gradient(layout, context, settings, sidebar_width):
-        heading = layout.row()
-        heading.label(text="Presets")
+        heading, gallery = layout.panel("backdrop_gradient_presets", default_closed=False)
+        heading.label(text="Ramp Presets" if settings.unified_ramp else "Presets")
         if settings.factory_index >= 0:
             look = presets.LOOKS[settings.factory_index]
             name = look.name_zh if bpy.app.translations.locale.startswith("zh") else look.name
@@ -551,52 +692,54 @@ class BACKDROP_PT_Camera(Panel):
             selected.alignment = "RIGHT"
             selected.label(text=name, translate=False, icon="CHECKMARK")
         cards = context.window_manager.backdrop_factory_cards
-        if len(cards):
+        if gallery is not None and len(cards):
             columns = 4 if sidebar_width >= 265 else 3 if sidebar_width >= 190 else 2
             rows = (len(cards) + columns - 1) // columns
-            grid = layout.row(align=True)
+            grid = gallery.row(align=True)
             for index in range(columns):
                 column = grid.column(align=True)
-                column.scale_y = 2.5
+                column.scale_y = 2.0
                 column.template_list(
                     "BACKDROP_UL_Factory", f"{columns}:{index}", context.window_manager,
                     "backdrop_factory_cards", settings, "factory_index", item_dyntip_propname="name",
                     rows=rows, maxrows=rows, sort_lock=True,
                 )
-        else:
-            layout.label(text="Loading presets…")
+        elif gallery is not None:
+            gallery.label(text="Loading presets…")
 
-        box = layout.box()
-        box.label(text="Gradient")
-        box.use_property_split = True
-        box.use_property_decorate = False
-        box.prop(settings, "start")
-        box.prop(settings, "end")
-        box.prop(settings, "use_middle")
-        if settings.use_middle:
-            box.prop(settings, "middle")
-        box.prop(settings, "angle")
-        box.prop(settings, "position", slider=True)
-        box.prop(settings, "width", text="Width", slider=True)
+        BACKDROP_PT_Camera.draw_ramp(layout, settings)
 
     @staticmethod
-    def draw_hdri(layout, settings, sidebar_width):
+    def draw_ramp(layout, settings):
         box = layout.box()
-        if sidebar_width < 265:
-            box.label_multiline(text="Changes lighting and reflections.", icon="INFO", max_lines=2)
-        else:
-            box.label(text="Changes lighting and reflections.", icon="INFO")
-        row = box.row(align=True)
-        row.prop(settings, "hdri_image", text="")
-        row.operator("backdrop.open_hdri", text="", icon="FILE_FOLDER")
-        if settings.hdri_image and (sidebar_width < 265 or len(settings.hdri_image.name) > 24):
-            box.label_multiline(text=settings.hdri_image.name, max_lines=3)
-        if not settings.hdri_image:
-            box.label(text="Choose an environment to replace the World.")
-        controls = box.column()
-        controls.enabled = settings.hdri_image is not None
-        controls.prop(settings, "hdri_rotation")
-        controls.prop(settings, "hdri_strength")
+        if unified_preview(settings):
+            box.label(text="Ramp")
+        box.use_property_decorate = False
+        for field in ("start", "middle", "end"):
+            row = box.split(factor=0.45)
+            if field == "middle":
+                row.prop(settings, "use_middle")
+            else:
+                row.label(text=settings.bl_rna.properties[field].name)
+            swatch = row.row()
+            swatch.enabled = field != "middle" or settings.use_middle
+            swatch.prop(settings, field, text="")
+        box.use_property_split = True
+        box.prop(settings, "angle")
+        if unified_preview(settings):
+            box.prop(settings, "position", slider=True)
+            box.prop(settings, "width", text="Width", slider=True)
+            box.prop(settings, "affect_object_lighting", text="Effect Object")
+            return
+        header, advanced = layout.panel("backdrop_gradient_advanced", default_closed=True)
+        header.label(text="Advanced · Lighting" if settings.affect_object_lighting else "Advanced")
+        if advanced is not None:
+            advanced.use_property_split = True
+            advanced.use_property_decorate = False
+            advanced.prop(settings, "position", slider=True)
+            advanced.prop(settings, "width", text="Width", slider=True)
+            advanced.prop(settings, "affect_object_lighting",
+                          text="Affect Object Lighting (Ramp)" if settings.unified_ramp else "Affect Object Lighting")
 
 
 def sync_aspect(scene):
@@ -634,6 +777,7 @@ def on_load(_unused):
     subscribe_output()
     populate_factory_cards()
     on_output_change()
+    restore_worlds()
 
 
 @persistent
@@ -646,31 +790,44 @@ CLASSES = (
     light_field.BACKDROP_PG_LightSource, BACKDROP_PG_Scene,
     *field_editor.CLASSES,
     BACKDROP_OT_Enable, BACKDROP_OT_Disable, BACKDROP_OT_Stack, BACKDROP_OT_Preview,
-    BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_OT_LoadHDRI, BACKDROP_UL_Factory, BACKDROP_PT_Camera,
+    BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_UL_Factory, BACKDROP_MT_SavedRamp, BACKDROP_PT_Camera,
 )
 
 
+def restore_worlds():
+    for scene in bpy.data.scenes:
+        if scene.is_editable:
+            environment.sync(scene)
+
+
 def register():
-    global PREVIEWS
+    global PREVIEWS, GALLERY_ITEMS
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.backdrop = PointerProperty(type=BACKDROP_PG_Scene)
     bpy.types.WindowManager.backdrop_factory_cards = CollectionProperty(type=BACKDROP_PG_FactoryCard, options={"SKIP_SAVE"})
     if not bpy.app.background:
         bpy.app.timers.register(populate_factory_cards)
+        bpy.app.timers.register(restore_worlds)
         PREVIEWS = bpy.utils.previews.new()
         directory = Path(__file__).with_name("thumbnails")
         for look in presets.LOOKS:
             image = directory / f"{look.key}.png"
             if image.is_file():
                 PREVIEWS.load(look.key, str(image), "IMAGE")
+        localized = bpy.app.translations.locale.startswith("zh")
+        GALLERY_ITEMS = tuple(
+            (look.key.upper(), look.name_zh if localized else look.name, look.name,
+             PREVIEWS[look.key].icon_id if look.key in PREVIEWS else 0, index)
+            for index, look in enumerate(presets.LOOKS, 1)
+        )
     bpy.app.handlers.load_post.append(on_load)
     bpy.app.handlers.render_init.append(before_render)
     subscribe_output()
 
 
 def unregister():
-    global PREVIEWS
+    global PREVIEWS, GALLERY_ITEMS
     field_editor.close_editors()
     bpy.app.handlers.render_init.remove(before_render)
     bpy.app.handlers.load_post.remove(on_load)
@@ -678,8 +835,14 @@ def unregister():
     if PREVIEWS is not None:
         bpy.utils.previews.remove(PREVIEWS)
         PREVIEWS = None
+    GALLERY_ITEMS = ()
     if bpy.app.timers.is_registered(populate_factory_cards):
         bpy.app.timers.unregister(populate_factory_cards)
+    if bpy.app.timers.is_registered(restore_worlds):
+        bpy.app.timers.unregister(restore_worlds)
+    for scene in bpy.data.scenes:
+        if scene.is_editable and (scene.backdrop.gradient_world or scene.backdrop.hdri_world):
+            environment.release(scene)
     del bpy.types.WindowManager.backdrop_factory_cards
     del bpy.types.Scene.backdrop
     for cls in reversed(CLASSES):

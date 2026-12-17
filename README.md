@@ -8,7 +8,7 @@
 2. 在 3D 视图按 **N → Backdrop**，点击 **Enable Backdrop → Camera Preview**。
 3. 点 **Ramp Presets** 下方缩略图的名称应用预设。调整 **Start / Middle Stop / End / Angle / Position / Width**；关闭 Middle Stop 时会保留中间颜色的原值。
 4. 有改动时，**Save Preset As** 可另存到当前场景。在 **Saved Presets** 里切换，**Restore Preset** 恢复当前选中的预设，不会关闭 Backdrop 或改变光照开关。
-5. **Effect Object** 默认关闭。开启后，同一个 Ramp 也会用于 World 光照和反射。关闭该开关可恢复原 World；**Disable Backdrop** 可撤下 Backdrop 并恢复原场景设置。
+5. **Effect Object** 默认关闭。开启后，同一个 Ramp 也会用于 World 光照和反射。Paper White 会保留明亮的背景，用较柔和的 World 光照来保留物体细节。旧场景保留原来的 Paper White，重新点击预设名称即可应用新版。关闭该开关可恢复原 World；**Disable Backdrop** 可撤下 Backdrop 并恢复原场景设置。
 
 如果透明胶片、合成或 Backdrop 效果被关掉，点 **Restore Background** 恢复预览和渲染。此操作不会改动 World 或其他合成效果。
 

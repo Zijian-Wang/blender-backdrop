@@ -65,7 +65,7 @@ def gallery_items(_settings, _context):
 
 
 def gallery_index(settings):
-    key = settings.chosen_factory or settings.curve_key
+    key = presets.factory_tile_key(settings.chosen_factory or settings.curve_key)
     return next((index for index, look in enumerate(presets.LOOKS, 1) if look.key == key), 1)
 
 
@@ -270,7 +270,7 @@ def enable(scene, isolate=False):
     if settings.enabled:
         return
     first_use = not settings.is_property_set("enabled") and not any(
-        settings.is_property_set(field) for field in presets.values(presets.BY_KEY["paper"])
+        settings.is_property_set(field) for field in presets.values(presets.BY_KEY[presets.DEFAULT_KEY])
     )
     previous = scene.compositor_effects.active
     tree = compositor.build_group()
@@ -291,7 +291,7 @@ def enable(scene, isolate=False):
         if first_use:
             if settings.background_style == "GRADIENT":
                 settings.unified_ramp = True
-            apply_factory(scene, "paper")
+            apply_factory(scene, presets.DEFAULT_KEY)
         else:
             update_gradient(settings, None)
     except Exception:
@@ -632,7 +632,7 @@ def draw_ramp_presets(layout, settings, sidebar_width):
             action.scale_y = 0.82
             button = action.operator(
                 "backdrop.apply_factory", text=name, translate=False,
-                depress=active_look == look,
+                depress=active_look is not None and presets.factory_tile_key(active_look.key) == look.key,
             )
             button.key = look.key
     if active_custom or active_look:
@@ -854,7 +854,7 @@ def register():
         PREVIEWS = bpy.utils.previews.new()
         directory = Path(__file__).with_name("thumbnails")
         for look in presets.LOOKS:
-            image = directory / f"{look.key}.png"
+            image = directory / f"{presets.thumbnail_key(look.key)}.png"
             if image.is_file():
                 PREVIEWS.load(look.key, str(image), "IMAGE")
         localized = bpy.app.translations.locale.startswith("zh")

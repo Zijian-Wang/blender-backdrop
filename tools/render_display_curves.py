@@ -22,7 +22,7 @@ def main(out):
     set_size(scene, 584, 284)
     for look in extension.presets.LOOKS:
         extension.apply_factory(scene, look.key)
-        render(scene, out / (look.key + ".png"))
+        render(scene, out / (extension.presets.thumbnail_key(look.key) + ".png"))
     extension.apply_factory(scene, "blue")
     for orientation, w, h in (("landscape", 960, 540), ("portrait", 540, 960)):
         set_size(scene, w, h)

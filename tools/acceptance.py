@@ -331,7 +331,7 @@ def thumbnails(scene, out):
     set_size(scene, 160, 129)
     for look in extension.presets.LOOKS:
         extension.apply_factory(scene, look.key)
-        render(scene, out / f"{look.key}.png")
+        render(scene, out / f"{extension.presets.thumbnail_key(look.key)}.png")
     extension.apply_factory(scene, "mist")
     render(scene, out / "mist-repeat.png")
     announce("all 12 cards rendered as pure gradients from native compositor with AgX")

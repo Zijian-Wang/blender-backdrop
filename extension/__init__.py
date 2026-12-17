@@ -538,6 +538,15 @@ class BACKDROP_OT_Preset(Operator):
     ))
     preset_name: StringProperty(name="Name")
 
+    @classmethod
+    def description(cls, _context, properties):
+        name = properties.preset_name
+        if name and properties.action == "APPLY":
+            return f"Apply saved preset: {name}"
+        if name and properties.action == "DELETE":
+            return f"Delete saved preset: {name}"
+        return "Manage saved Backdrop presets"
+
     def invoke(self, context, _event):
         settings = context.scene.backdrop
         active = settings.saved_presets[settings.preset_index] if settings.preset_index < len(settings.saved_presets) else None

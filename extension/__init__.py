@@ -1,7 +1,8 @@
 """Backdrop for Blender 5.3."""
 
+from collections import OrderedDict
 from contextlib import contextmanager
-from math import radians
+from math import cos, radians, sin
 from pathlib import Path
 
 import bpy
@@ -11,7 +12,7 @@ from bpy.props import (
     BoolProperty, CollectionProperty, EnumProperty, FloatProperty,
     FloatVectorProperty, IntProperty, PointerProperty, StringProperty,
 )
-from bpy.types import Menu, Operator, Panel, PropertyGroup, UIList
+from bpy.types import AddonPreferences, Menu, Operator, Panel, PropertyGroup, UIList
 
 from . import compositor, environment, field_editor, light_field, presets
 
@@ -19,6 +20,7 @@ from . import compositor, environment, field_editor, light_field, presets
 ENGINES = {"BLENDER_EEVEE", "CYCLES"}
 BUS_OWNER = object()
 PREVIEWS = None
+CUSTOM_PREVIEW_KEYS = OrderedDict()
 BATCH_SCENES = set()
 OUTPUT_PROPERTIES = ("resolution_x", "resolution_y", "resolution_percentage", "pixel_aspect_x", "pixel_aspect_y")
 
@@ -78,6 +80,45 @@ class BACKDROP_PG_FactoryCard(PropertyGroup):
     pass
 
 
+class BACKDROP_PG_BrowserRow(PropertyGroup):
+    factory_key: StringProperty(options={"SKIP_SAVE"})
+    custom_name: StringProperty(options={"SKIP_SAVE"})
+
+
+def choose_browser_row(catalog, context):
+    scene = context.scene
+    if scene is None or str(scene.session_uid) != catalog.name:
+        return
+    if not (0 <= catalog.active < len(catalog.rows) and unified_preview(scene.backdrop)):
+        return
+    row = catalog.rows[catalog.active]
+    if row.factory_key in presets.BY_KEY:
+        apply_factory(scene, row.factory_key)
+    elif row.custom_name:
+        entry = scene.backdrop.saved_presets.get(row.custom_name)
+        if entry is not None and entry.source_space in {"scene_linear", "sRGB"}:
+            apply_saved(scene, entry)
+
+
+class BACKDROP_PG_BrowserCatalog(PropertyGroup):
+    rows: CollectionProperty(type=BACKDROP_PG_BrowserRow, options={"SKIP_SAVE"})
+    active: IntProperty(default=-1, min=-1, update=choose_browser_row, options={"SKIP_SAVE"})
+
+
+class BACKDROP_AP_Preferences(AddonPreferences):
+    bl_idname = __package__
+
+    preset_layout: EnumProperty(
+        name="Preset Browser",
+        items=(("GRID", "Grid", "Large preview swatches"),
+               ("LIST", "List", "Compact preview rows")),
+        default="GRID",
+    )
+
+    def draw(self, _context):
+        self.layout.prop(self, "preset_layout", expand=True)
+
+
 class BACKDROP_PG_Preset(PropertyGroup):
     curve_key: StringProperty(options={"HIDDEN"})
     source_space: StringProperty(default="scene_linear")
@@ -104,6 +145,8 @@ class BACKDROP_PG_Scene(PropertyGroup):
     unified_ramp: BoolProperty(options={"HIDDEN"})
     chosen_factory: StringProperty(options={"HIDDEN"})
     chosen_custom: StringProperty(options={"HIDDEN"})
+    preset_detached: BoolProperty(options={"HIDDEN"})
+    preset_page: IntProperty(min=0, options={"HIDDEN", "SKIP_SAVE"})
     factory_gallery: EnumProperty(
         name="Browse Presets", items=gallery_items, get=gallery_index, set=set_gallery_index,
         options={"SKIP_SAVE"},
@@ -173,6 +216,8 @@ def unified_preview(settings):
 
 
 def selected_ramp(settings):
+    if settings.preset_detached:
+        return None, None
     if settings.chosen_custom:
         entry = settings.saved_presets.get(settings.chosen_custom)
         if entry is not None:
@@ -197,9 +242,14 @@ def ramp_is_edited(settings):
             or any(getattr(settings, key) != original[key] for key in RAMP_GEOMETRY))
 
 
+def ramp_can_save(settings):
+    return settings.preset_detached or ramp_is_edited(settings)
+
+
 def apply_factory(scene, key):
     settings = scene.backdrop
     if unified_preview(settings):
+        settings.preset_detached = False
         settings.chosen_factory = key
         settings.chosen_custom = ""
     with batch(scene):
@@ -207,6 +257,7 @@ def apply_factory(scene, key):
         for field, value in presets.values(presets.BY_KEY[key]).items():
             setattr(settings, field, value)
     update_gradient(settings, None)
+    refresh_browser_rows(scene)
 
 
 def save_preset(settings, name):
@@ -218,8 +269,10 @@ def save_preset(settings, name):
         setattr(entry, field, getattr(settings, field))
     settings.preset_index = len(settings.saved_presets) - 1
     if unified_preview(settings):
+        settings.preset_detached = False
         settings.chosen_custom = entry.name
         settings.chosen_factory = ""
+    refresh_browser_rows(settings.id_data)
 
 
 def apply_saved(scene, entry):
@@ -227,6 +280,7 @@ def apply_saved(scene, entry):
         raise ValueError(f"Unsupported preset color space {entry.source_space}")
     settings = scene.backdrop
     if unified_preview(settings):
+        settings.preset_detached = False
         settings.chosen_custom = entry.name
         settings.chosen_factory = ""
         settings.preset_index = settings.saved_presets.find(entry.name)
@@ -235,6 +289,7 @@ def apply_saved(scene, entry):
         for field, value in saved_values(entry).items():
             setattr(settings, field, value)
     update_gradient(settings, None)
+    refresh_browser_rows(scene)
 
 
 def restore_effects(scene):
@@ -487,15 +542,22 @@ class BACKDROP_OT_Preset(Operator):
         settings = context.scene.backdrop
         active = settings.saved_presets[settings.preset_index] if settings.preset_index < len(settings.saved_presets) else None
         if self.action == "SAVE":
-            if unified_preview(settings) and not ramp_is_edited(settings):
+            if unified_preview(settings) and not ramp_can_save(settings):
                 return {"CANCELLED"}
             self.preset_name = ""
             return context.window_manager.invoke_props_dialog(self)
         if self.action == "RENAME" and active is not None:
             self.preset_name = active.name
             return context.window_manager.invoke_props_dialog(self)
-        if self.action == "DELETE" and active is not None:
-            return context.window_manager.invoke_confirm(self, _event)
+        if self.action == "DELETE":
+            if self.preset_name:
+                active = settings.saved_presets.get(self.preset_name)
+            if active is None:
+                return {"CANCELLED"}
+            self.preset_name = active.name
+            return context.window_manager.invoke_confirm(
+                self, _event, title="Delete saved preset?", message=active.name,
+            )
         return self.execute(context)
 
     def draw(self, _context):
@@ -522,10 +584,11 @@ class BACKDROP_OT_Preset(Operator):
             else:
                 return {"CANCELLED"}
             return {"FINISHED"}
-        if self.action == "SAVE" and unified_preview(settings) and not ramp_is_edited(settings):
+        if self.action == "SAVE" and unified_preview(settings) and not ramp_can_save(settings):
             return {"CANCELLED"}
-        if self.action == "APPLY" and self.preset_name:
-            entry = entries.get(self.preset_name)
+        if self.action in {"APPLY", "DELETE"} and self.preset_name:
+            index = entries.find(self.preset_name)
+            entry = entries[index] if index >= 0 else None
         if self.action != "SAVE" and entry is None:
             return {"CANCELLED"}
         if self.action in {"SAVE", "RENAME"}:
@@ -552,8 +615,10 @@ class BACKDROP_OT_Preset(Operator):
         else:
             if settings.chosen_custom == entry.name:
                 settings.chosen_custom = ""
+                settings.preset_detached = True
             entries.remove(index)
             settings.preset_index = max(0, min(index, len(entries) - 1))
+        refresh_browser_rows(scene)
         return {"FINISHED"}
 
 
@@ -594,57 +659,256 @@ class BACKDROP_MT_SavedRamp(Menu):
             button.preset_name = entry.name
 
 
-def draw_ramp_presets(layout, settings, sidebar_width):
-    if GALLERY_ITEMS:
-        heading = layout.row(align=True)
-        heading.label(text="Ramp Presets")
-        browse = heading.row(align=True)
-        browse.alignment = "RIGHT"
-        browse.template_icon_view(settings, "factory_gallery", show_labels=True, scale=1.25, scale_popup=5.2)
+def browser_mode(context):
+    addon = getattr(context.preferences, "addons", {}).get(__package__)
+    return addon.preferences.preset_layout if addon else "GRID"
+
+
+def preset_browser_items(settings):
+    # The browser references the existing records; no second preset store.
+    return [(look, None) for look in presets.LOOKS] + [(None, entry) for entry in settings.saved_presets]
+
+
+def browser_tile_key(key):
+    normalize = getattr(presets, "factory_tile_key", None)
+    return normalize(key) if normalize else key
+
+
+def active_tile(look, entry, selected_look, selected_entry):
+    if entry is not None:
+        return selected_entry == entry
+    return selected_look is not None and browser_tile_key(selected_look.key) == look.key
+
+
+def preset_name(look, entry):
+    if entry is not None:
+        return entry.name
+    if look is not None:
+        return look.name_zh if bpy.app.translations.locale.startswith("zh") else look.name
+    return ""
+
+
+def ramp_heading(settings):
+    entry, look = selected_ramp(settings)
+    name = preset_name(look, entry)
+    if not name:
+        return "Ramp Settings"
+    dirty = " [*]" if ramp_is_edited(settings) else ""
+    return f"Ramp Settings - {name}{dirty}"
+
+
+def rgb_preview(value):
+    value = max(0, min(1, value))
+    return value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055
+
+
+def custom_preview(entry):
+    if PREVIEWS is None:
+        return None
+    values = saved_values(entry)
+    # Content-address the display cache, not the scene or name. Identical
+    # looks share a preview, while edits/deletion never mutate saved presets.
+    content = tuple(values[name] for name in (*RAMP_COLORS, *RAMP_GEOMETRY))
+    key = f"custom:{content!r}"
+    if key in CUSTOM_PREVIEW_KEYS:
+        CUSTOM_PREVIEW_KEYS.move_to_end(key)
+        return PREVIEWS[key]
+    width, height = 96, 72
+    start, middle, end = (values[k] for k in RAMP_COLORS)
+    if not values["use_middle"]:
+        middle = tuple((a + b) * 0.5 for a, b in zip(start, end))
+    x = cos(values["angle"]) * width
+    y = sin(values["angle"]) * height
+    span = (abs(x) + abs(y)) * max(0.01, values["width"])
+    pixels = []
+    for row in range(height):
+        for col in range(width):
+            offset = x * ((col + 0.5) / width - 0.5) + y * ((row + 0.5) / height - 0.5)
+            f = max(0, min(1, offset / span + 0.5 - (values["position"] - 0.5) / values["width"]))
+            left, right, mix = (start, middle, f * 2) if f < 0.5 else (middle, end, f * 2 - 1)
+            pixels.extend(rgb_preview(a + (b - a) * mix) for a, b in zip(left, right))
+            pixels.append(1.0)
+    preview = PREVIEWS.new(key)
+    preview.image_size = (width, height)
+    preview.image_pixels_float = pixels
+    preview.icon_size = (width, height)
+    preview.icon_pixels_float = pixels
+    CUSTOM_PREVIEW_KEYS[key] = None
+    if len(CUSTOM_PREVIEW_KEYS) > 64:
+        old, _ = CUSTOM_PREVIEW_KEYS.popitem(last=False)
+        del PREVIEWS[old]
+    return preview
+
+
+def preset_preview(look, entry):
+    if PREVIEWS is None:
+        return None
+    if look is not None:
+        return PREVIEWS.get(look.key)
+    if entry.source_space in {"scene_linear", "sRGB"}:
+        return custom_preview(entry)
+    return None
+
+
+def preset_button(layout, look, entry, active, icon=0):
+    name = preset_name(look, entry)
+    options = dict(text=name, translate=False, depress=active)
+    if icon:
+        options["icon_value"] = icon
+    if entry is None:
+        layout.operator("backdrop.apply_factory", **options).key = look.key
     else:
-        layout.label(text="Ramp Presets")
+        button = layout.operator("backdrop.custom_preset", **options)
+        button.action = "APPLY"
+        button.preset_name = entry.name
+
+
+def delete_preset_button(layout, entry):
+    button = layout.operator("backdrop.custom_preset", text="", icon="TRASH", emboss=False)
+    button.action = "DELETE"
+    button.preset_name = entry.name
+
+
+class BACKDROP_OT_BrowsePresets(Operator):
+    bl_idname = "backdrop.browse_presets"
+    bl_label = "Browse Backdrop Presets"
+    bl_options = {"INTERNAL"}
+
+    offset: IntProperty(min=-1, max=1)
+    page_size: IntProperty(min=1, max=12)
+
+    def execute(self, context):
+        settings = context.scene.backdrop
+        last = (len(preset_browser_items(settings)) - 1) // self.page_size
+        settings.preset_page = max(0, min(last, min(settings.preset_page, last) + self.offset))
+        return {"FINISHED"}
+
+
+def refresh_browser_rows(scene=None):
+    """Materialize only the list widget's row keys, in volatile WindowManager state."""
+    scenes = (scene,) if scene is not None else tuple(bpy.data.scenes)
+    for manager in bpy.data.window_managers:
+        catalogs = manager.backdrop_browsers
+        if scene is None:
+            ids = {str(item.session_uid) for item in scenes}
+            for index in range(len(catalogs) - 1, -1, -1):
+                if catalogs[index].name not in ids:
+                    catalogs.remove(index)
+        for item in scenes:
+            if not unified_preview(item.backdrop):
+                continue
+            key = str(item.session_uid)
+            catalog = catalogs.get(key)
+            if catalog is None:
+                catalog = catalogs.add()
+                catalog.name = key
+            desired = [(look.key, "") for look in presets.LOOKS]
+            desired.extend(("", entry.name) for entry in item.backdrop.saved_presets)
+            keys = [(line.factory_key, line.custom_name) for line in catalog.rows]
+            if keys != desired:
+                catalog.rows.clear()
+                for factory_key, custom_name in desired:
+                    line = catalog.rows.add()
+                    line.factory_key, line.custom_name = factory_key, custom_name
+            entry, look = selected_ramp(item.backdrop)
+            selected = (browser_tile_key(look.key) if look else "", entry.name if entry else "")
+            active = desired.index(selected) if selected in desired else -1
+            if catalog.active != active:
+                # A programmatic sync must not impersonate a user selecting a row.
+                catalog["active"] = active
+
+
+def refresh_browser_timer():
+    refresh_browser_rows()
+    for manager in bpy.data.window_managers:
+        for window in manager.windows:
+            for area in window.screen.areas:
+                if area.type == "VIEW_3D":
+                    area.tag_redraw()
+    return None
+
+
+class BACKDROP_UL_PresetBrowser(UIList):
+    def draw_item(self, context, layout, _catalog, item, _icon, _owner, _prop, _index):
+        settings = context.scene.backdrop
+        look = presets.BY_KEY.get(item.factory_key)
+        entry = settings.saved_presets.get(item.custom_name) if item.custom_name else None
+        if look is None and entry is None:
+            return
+        preview = preset_preview(look, entry)
+        current_entry, current_look = selected_ramp(settings)
+        row = layout.row(align=True)
+        preset_button(row, look, entry, active_tile(look, entry, current_look, current_entry),
+                      preview.icon_id if preview is not None else 0)
+        if entry is not None:
+            delete_preset_button(row, entry)
+
+    def draw_filter(self, _context, _layout):
+        pass
+
+
+def draw_ramp_presets(layout, context, settings, sidebar_width):
+    layout.label(text="Ramp Presets")
     active_custom, active_look = selected_ramp(settings)
+    items = preset_browser_items(settings)
     columns = 3 if sidebar_width >= 225 else 2
-    # Regular operator icons are fixed-size in Blender. Draw the actual PNG
-    # preview separately and keep its full-width Apply button immediately below.
-    scale = min(8.0, max(1.5, (sidebar_width - 35.0) / (20.0 * columns)))
-    for offset in range(0, len(presets.LOOKS), columns):
-        # Recover the visual breathing room between rows, not inside a tile.
-        layout.separator(factor=max(0.0, scale * 0.22 - 0.24), type="SPACE")
-        cells = layout.row(align=False)
-        for column, look in enumerate(presets.LOOKS[offset:offset + columns]):
-            remaining = columns - column
-            if remaining > 1:
-                split = cells.split(factor=1.0 / remaining, align=False)
-                tile = split.column(align=True)
-                cells = split.row(align=False)
-            else:
-                tile = cells.column(align=True)
-            card = tile.column(align=True)
-            preview = PREVIEWS.get(look.key) if PREVIEWS is not None else None
-            if preview is not None:
-                thumb = card.row(align=True)
-                thumb.alignment = "CENTER"
-                thumb.scale_y = 0.92
-                thumb.template_icon(icon_value=preview.icon_id, scale=scale)
-            name = look.name_zh if bpy.app.translations.locale.startswith("zh") else look.name
-            action = card.row(align=True)
-            action.scale_y = 0.82
-            button = action.operator(
-                "backdrop.apply_factory", text=name, translate=False,
-                depress=active_look is not None and presets.factory_tile_key(active_look.key) == look.key,
-            )
-            button.key = look.key
-    if active_custom or active_look:
-        current = layout.row()
-        current.enabled = False
-        current.alignment = "RIGHT"
-        name = active_custom.name if active_custom else (
-            active_look.name_zh if bpy.app.translations.locale.startswith("zh") else active_look.name
-        )
-        current.label(text=name, translate=False)
-    if settings.saved_presets:
-        layout.menu(BACKDROP_MT_SavedRamp.bl_idname, icon="DOWNARROW_HLT")
+    mode = browser_mode(context)
+    if mode == "LIST":
+        catalog = context.window_manager.backdrop_browsers.get(str(context.scene.session_uid))
+        if catalog is None:
+            if not bpy.app.timers.is_registered(refresh_browser_timer):
+                bpy.app.timers.register(refresh_browser_timer, first_interval=0.0)
+        else:
+            layout.template_list("BACKDROP_UL_PresetBrowser", "ramps", catalog, "rows", catalog, "active",
+                                 rows=9, maxrows=9, sort_lock=True)
+        return active_custom is not None or active_look is not None
+    page_size = columns * 3
+    last = (len(items) - 1) // page_size
+    page = min(settings.preset_page, last)
+    visible = items[page * page_size:(page + 1) * page_size]
+    if visible:
+        # Full-size swatches keep the approved layout and caption treatment.
+        scale = min(8.0, max(1.5, (sidebar_width - 35.0) / (20.0 * columns)))
+        for offset in range(0, len(visible), columns):
+            layout.separator(factor=max(0.0, scale * 0.22 - 0.24), type="SPACE")
+            cells = layout.row(align=False)
+            for column in range(columns):
+                remaining = columns - column
+                if remaining > 1:
+                    split = cells.split(factor=1.0 / remaining, align=False)
+                    tile = split.column(align=True)
+                    cells = split.row(align=False)
+                else:
+                    tile = cells.column(align=True)
+                if offset + column >= len(visible):
+                    # Keep the same tile size on partly filled pages.
+                    tile.label(text="")
+                    continue
+                look, entry = visible[offset + column]
+                card = tile.column(align=True)
+                preview = preset_preview(look, entry)
+                if preview is not None:
+                    thumb = card.row(align=True)
+                    thumb.alignment = "CENTER"
+                    thumb.scale_y = 0.92
+                    thumb.template_icon(icon_value=preview.icon_id, scale=scale)
+                action = card.row(align=True)
+                action.scale_y = 0.82
+                preset_button(action, look, entry, active_tile(look, entry, active_look, active_custom))
+                if entry is not None:
+                    delete_preset_button(action, entry)
+    if last:
+        nav = layout.row(align=True)
+        for offset, icon, available in ((-1, "TRIA_LEFT", page > 0), (1, "TRIA_RIGHT", page < last)):
+            cell = nav.row(align=True)
+            cell.enabled = available
+            action = cell.operator("backdrop.browse_presets", text="", icon=icon)
+            action.offset = offset
+            action.page_size = page_size
+            if offset == -1:
+                count = nav.row(align=True)
+                count.alignment = "CENTER"
+                count.label(text=f"{page + 1} / {last + 1}", translate=False)
     return active_custom is not None or active_look is not None
 
 
@@ -702,11 +966,11 @@ class BACKDROP_PT_Camera(Panel):
                 layout.operator("backdrop.stack", icon="NODETREE")
 
         if unified_preview(settings):
-            has_baseline = draw_ramp_presets(layout, settings, sidebar_width)
+            has_baseline = draw_ramp_presets(layout, context, settings, sidebar_width)
             self.draw_ramp(layout, settings)
             actions = layout.column(align=True)
             save = actions.row()
-            save.enabled = ramp_is_edited(settings)
+            save.enabled = ramp_can_save(settings)
             save.operator("backdrop.custom_preset", text="Save Preset As").action = "SAVE"
             restore = actions.row()
             restore.enabled = has_baseline
@@ -755,7 +1019,7 @@ class BACKDROP_PT_Camera(Panel):
     def draw_ramp(layout, settings):
         box = layout.box()
         if unified_preview(settings):
-            box.label(text="Ramp")
+            box.label(text=ramp_heading(settings), translate=False)
         box.use_property_decorate = False
         for field in ("start", "middle", "end"):
             row = box.split(factor=0.45)
@@ -818,8 +1082,14 @@ def on_load(_unused):
     field_editor.close_editors()
     subscribe_output()
     populate_factory_cards()
+    refresh_browser_rows()
     on_output_change()
     restore_worlds()
+
+
+@persistent
+def after_undo(_unused):
+    refresh_browser_rows()
 
 
 @persistent
@@ -828,11 +1098,13 @@ def before_render(scene):
 
 
 CLASSES = (
-    BACKDROP_PG_FactoryCard, BACKDROP_PG_Preset, BACKDROP_PG_EffectState,
+    BACKDROP_AP_Preferences, BACKDROP_PG_FactoryCard, BACKDROP_PG_BrowserRow, BACKDROP_PG_BrowserCatalog,
+    BACKDROP_PG_Preset, BACKDROP_PG_EffectState,
     light_field.BACKDROP_PG_LightSource, BACKDROP_PG_Scene,
     *field_editor.CLASSES,
     BACKDROP_OT_Enable, BACKDROP_OT_Disable, BACKDROP_OT_Stack, BACKDROP_OT_RepairOutput, BACKDROP_OT_Preview,
-    BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_UL_Factory, BACKDROP_MT_SavedRamp, BACKDROP_PT_Camera,
+    BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_OT_BrowsePresets, BACKDROP_UL_Factory,
+    BACKDROP_UL_PresetBrowser, BACKDROP_MT_SavedRamp, BACKDROP_PT_Camera,
 )
 
 
@@ -848,7 +1120,9 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Scene.backdrop = PointerProperty(type=BACKDROP_PG_Scene)
     bpy.types.WindowManager.backdrop_factory_cards = CollectionProperty(type=BACKDROP_PG_FactoryCard, options={"SKIP_SAVE"})
+    bpy.types.WindowManager.backdrop_browsers = CollectionProperty(type=BACKDROP_PG_BrowserCatalog, options={"SKIP_SAVE"})
     if not bpy.app.background:
+        bpy.app.timers.register(refresh_browser_timer)
         bpy.app.timers.register(populate_factory_cards)
         bpy.app.timers.register(restore_worlds)
         PREVIEWS = bpy.utils.previews.new()
@@ -864,6 +1138,8 @@ def register():
             for index, look in enumerate(presets.LOOKS, 1)
         )
     bpy.app.handlers.load_post.append(on_load)
+    bpy.app.handlers.undo_post.append(after_undo)
+    bpy.app.handlers.redo_post.append(after_undo)
     bpy.app.handlers.render_init.append(before_render)
     subscribe_output()
 
@@ -873,10 +1149,13 @@ def unregister():
     field_editor.close_editors()
     bpy.app.handlers.render_init.remove(before_render)
     bpy.app.handlers.load_post.remove(on_load)
+    bpy.app.handlers.undo_post.remove(after_undo)
+    bpy.app.handlers.redo_post.remove(after_undo)
     bpy.msgbus.clear_by_owner(BUS_OWNER)
     if PREVIEWS is not None:
         bpy.utils.previews.remove(PREVIEWS)
         PREVIEWS = None
+        CUSTOM_PREVIEW_KEYS.clear()
     GALLERY_ITEMS = ()
     if bpy.app.timers.is_registered(populate_factory_cards):
         bpy.app.timers.unregister(populate_factory_cards)
@@ -885,6 +1164,9 @@ def unregister():
     for scene in bpy.data.scenes:
         if scene.is_editable and (scene.backdrop.gradient_world or scene.backdrop.hdri_world):
             environment.release(scene)
+    if bpy.app.timers.is_registered(refresh_browser_timer):
+        bpy.app.timers.unregister(refresh_browser_timer)
+    del bpy.types.WindowManager.backdrop_browsers
     del bpy.types.WindowManager.backdrop_factory_cards
     del bpy.types.Scene.backdrop
     for cls in reversed(CLASSES):

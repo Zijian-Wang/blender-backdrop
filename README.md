@@ -7,10 +7,12 @@
 1. 在 Blender 5.3 的 **Preferences → Get Extensions → Install from Disk** 选择发行 ZIP，并启用 Backdrop。
 2. 在 3D 视图按 **N → Backdrop**，点击 **Enable Backdrop → Camera Preview**。
 3. 点 **Ramp Presets** 下方缩略图的名称应用预设。调整 **Start / Middle Stop / End / Angle / Position / Width**；关闭 Middle Stop 时会保留中间颜色的原值。
-4. 有改动时，**Save Preset As** 可另存到当前场景。在 **Saved Presets** 里切换，**Restore Preset** 恢复当前选中的预设，不会关闭 Backdrop 或改变光照开关。
+4. 有改动时，**Save Preset As** 可另存到当前场景。在 **Ramp Presets** 里切换，**Restore Preset** 恢复当前选中的预设，不会关闭 Backdrop 或改变光照开关。
 5. **Effect Object** 默认关闭。开启后，同一个 Ramp 也会用于 World 光照和反射。Paper White 会保留明亮的背景，用较柔和的 World 光照来保留物体细节。旧场景保留原来的 Paper White，重新点击预设名称即可应用新版。关闭该开关可恢复原 World；**Disable Backdrop** 可撤下 Backdrop 并恢复原场景设置。
 
 如果透明胶片、合成或 Backdrop 效果被关掉，点 **Restore Background** 恢复预览和渲染。此操作不会改动 World 或其他合成效果。
+
+**Ramp Presets** 同时包含内建和当前场景保存的预设。默认大图网格可翻页；在 **Preferences → Add-ons → Backdrop → Preset Browser** 选 **List** 可滚动浏览。自定义预设可用垃圾桶删除，内建预设不可删除。**Ramp Settings** 标题里的 `[*]` 表示已偏离选中的预设。
 
 启用时，Backdrop 增加一个独立的原生 Scene Effect，并开启透明胶片。在已有合成的场景里，**After Existing Effects** 以原合成的 RGBA 输出为前景。若上游输出不透明，可改用 **Independent Backdrop Output** 暂时旁路前面的效果。已有节点组与共享数据均由 Blender 保留，禁用 Backdrop 时恢复原有工作流。使用背景平面或不透明的预合成时，先提供实际的透明产品前景。若活动视频序列覆盖相机输出，请从相机场景渲染。
 
@@ -18,7 +20,7 @@
 
 ### 渐变照明
 
-勾选后，当前场景暂时换用专属 World，场景中的灯具继续工作。取消勾选、切换到 **Light Field** 或点击 **Disable and Restore** 都会恢复原 World。切回 **Gradient** 时沿用此前的勾选状态。保存重开会保留该设置和原 World 引用。旧文件若启用了 Backdrop 的 HDRI 覆盖，打开时会恢复原 World，保留原有图像，渐变照明默认关闭。
+勾选后，当前场景暂时换用专属 World，场景中的灯具继续工作。取消勾选、切换到 **Light Field** 或点击 **Disable Backdrop** 都会恢复原 World（旧版面板仍显示 **Disable and Restore**）。切回 **Gradient** 时沿用此前的勾选状态。保存重开会保留该设置和原 World 引用。旧文件若启用了 Backdrop 的 HDRI 覆盖，打开时会恢复原 World，保留原有图像，渐变照明默认关闭。
 
 相机背景仍由合成器按画框坐标生成。World 使用相机坐标系中的单位射线方向，把它投影到角度指定的轴上。0° 从左到右，90° 从下到上。投影范围 −1 到 1 对应渐变范围 0 到 1，再按位置和宽度调整。旋转相机时照明方向随之旋转，画幅、焦距与相机平移不会改变环境分布。World 在场景线性空间内按两色或三色插值，保留大于 1 的亮度。工厂预设的 AgX 显示补偿只用于画框背景。物体反射取决于表面法线和材质，玻璃折射也按真实光路求值。
 

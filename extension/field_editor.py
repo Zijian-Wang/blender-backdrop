@@ -5,7 +5,7 @@ import math
 import bpy
 import gpu
 from bpy.props import EnumProperty
-from bpy.types import Operator, UIList
+from bpy.types import Menu, Operator, UIList
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
@@ -19,7 +19,7 @@ EDITORS = {}
 def available(context):
     scene = context.scene
     return bool(scene and scene.is_editable and scene.backdrop.enabled
-                and scene.backdrop.background_style == "LIGHT_FIELD")
+                and (scene.backdrop.unified_ramp or scene.backdrop.background_style == "LIGHT_FIELD"))
 
 
 class BACKDROP_OT_LightSource(Operator):
@@ -31,24 +31,45 @@ class BACKDROP_OT_LightSource(Operator):
         ("LOCAL", "Add Local Source", ""),
         ("RAMP", "Add Directional Ramp", ""),
         ("REMOVE", "Remove Selected Source", ""),
+        ("UP", "Move Selected Source Up", ""),
+        ("DOWN", "Move Selected Source Down", ""),
     ))
 
     @classmethod
     def poll(cls, context):
         return available(context)
 
+    @classmethod
+    def description(cls, _context, properties):
+        return {
+            "LOCAL": "Add a Soft Wash local source",
+            "RAMP": "Add a directional ramp",
+            "REMOVE": "Remove the selected source",
+            "UP": "Move the selected source up",
+            "DOWN": "Move the selected source down",
+        }.get(properties.action, "")
+
     def execute(self, context):
         scene = context.scene
         settings = scene.backdrop
         sources = settings.light_sources
-        if self.action == "REMOVE":
+        if self.action == "RAMP" and settings.unified_ramp and settings.background_style == "GRADIENT":
+            return {"CANCELLED"}
+        if self.action in {"UP", "DOWN"}:
             index = settings.light_source_index
-            if index >= len(sources):
+            destination = index + (-1 if self.action == "UP" else 1)
+            if not (0 <= index < len(sources) and 0 <= destination < len(sources)):
+                return {"CANCELLED"}
+            sources.move(index, destination)
+            settings.light_source_index = destination
+        elif self.action == "REMOVE":
+            index = settings.light_source_index
+            if not 0 <= index < len(sources):
                 return {"CANCELLED"}
             sources.remove(index)
             settings.light_source_index = max(0, min(index, len(sources) - 1))
         else:
-            label = "Local Source" if self.action == "LOCAL" else "Directional Ramp"
+            label = "Soft Wash" if self.action == "LOCAL" else "Directional Ramp"
             source = sources.add()
             source.name = label
             number = 2
@@ -56,10 +77,12 @@ class BACKDROP_OT_LightSource(Operator):
                 source.name = f"{label} {number}"
                 number += 1
             settings.light_source_index = len(sources) - 1
+            # New ramps also use Soft Wash if later switched to Local.
+            # Preserve the legacy RNA default for old .blend files without a stored value.
+            source.edge_profile = "WASH"
             if self.action == "LOCAL":
                 source.shape = 0.35
                 source.softness = 0.85
-                source.edge_profile = "WASH"
             else:
                 source.kind = self.action
         compositor.sync(scene)
@@ -71,41 +94,75 @@ class BACKDROP_UL_LightSources(UIList):
         layout.prop(item, "name", text="", emboss=False, icon="SHADING_RENDERED" if item.kind == "LOCAL" else "IPO_LINEAR")
 
 
-def draw_panel(layout, context, settings):
-    editor_open = context.area.as_pointer() in EDITORS
-    layout.operator("backdrop.edit_light_field",
-                    text="Close Frame Editor" if editor_open else "Edit in Camera Frame", icon="CAMERA_DATA")
-    base = layout.box()
-    base.use_property_split = True
-    base.use_property_decorate = False
-    base.prop(settings, "base_color")
-    base.prop(settings, "base_brightness")
+class BACKDROP_MT_LightFieldMore(Menu):
+    bl_idname = "BACKDROP_MT_light_field_more"
+    bl_label = "More Sources"
+
+    def draw(self, _context):
+        self.layout.operator("backdrop.light_source", text="Add Ramp", icon="IPO_LINEAR").action = "RAMP"
+
+
+def draw_panel(layout, context, settings, *, washes_only=False):
     sources = settings.light_sources
-    if sources:
-        layout.template_list("BACKDROP_UL_LightSources", "", settings, "light_sources", settings,
-                             "light_source_index", rows=2)
+    index = settings.light_source_index
+    if washes_only:
+        layout.label(text="Soft Washes")
+    else:
+        base = layout.column(align=True)
+        base.use_property_split = True
+        base.use_property_decorate = False
+        base.prop(settings, "base_color")
+        base.prop(settings, "base_brightness", text="Base Brightness")
+
+    add = layout.row(align=True)
+    add.operator("backdrop.light_source", text="Soft Wash", icon="ADD").action = "LOCAL"
+    if not washes_only:
+        add.menu(BACKDROP_MT_LightFieldMore.bl_idname, text="", icon="DOWNARROW_HLT")
+    if not sources:
+        return
+
+    list_row = layout.row()
+    list_row.template_list("BACKDROP_UL_LightSources", "source_order", settings, "light_sources",
+                           settings, "light_source_index", rows=2, sort_lock=True)
+    buttons = list_row.column(align=True)
+    up = buttons.row(align=True)
+    up.enabled = 0 < index < len(sources)
+    up.operator("backdrop.light_source", text="", icon="TRIA_UP").action = "UP"
+    down = buttons.row(align=True)
+    down.enabled = 0 <= index < len(sources) - 1
+    down.operator("backdrop.light_source", text="", icon="TRIA_DOWN").action = "DOWN"
+
     row = layout.row(align=True)
-    row.operator("backdrop.light_source", text="Local", icon="ADD").action = "LOCAL"
-    row.operator("backdrop.light_source", text="Ramp", icon="ADD").action = "RAMP"
-    if settings.light_source_index >= len(sources):
+    editor_open = context.area.as_pointer() in EDITORS
+    row.operator("backdrop.edit_light_field",
+                 text="Close Frame Editor" if editor_open else "Edit in Camera Frame", icon="CAMERA_DATA")
+    if not 0 <= index < len(sources):
         return
     row.operator("backdrop.light_source", text="", icon="REMOVE").action = "REMOVE"
-    source = sources[settings.light_source_index]
-    controls = layout.box()
+    source = sources[index]
+    controls = layout.column(align=True)
     controls.use_property_split = True
     controls.use_property_decorate = False
-    controls.prop(source, "kind")
-    controls.prop(source, "center", text="X", index=0)
-    controls.prop(source, "center", text="Y", index=1)
-    controls.prop(source, "angle")
-    controls.prop(source, "size", text="Width" if source.kind == "LOCAL" else "Transition Width", index=0)
-    if source.kind == "LOCAL":
-        controls.prop(source, "size", text="Height", index=1)
-        controls.prop(source, "edge_profile")
-        controls.prop(source, "shape", slider=True)
-        controls.prop(source, "softness", slider=True)
     controls.prop(source, "color")
     controls.prop(source, "brightness")
+    if source.kind == "LOCAL":
+        controls.prop(source, "softness", slider=True)
+
+    header, geometry = layout.panel("backdrop_source_geometry", default_closed=True)
+    header.label(text="Source Geometry")
+    if geometry is None:
+        return
+    geometry.use_property_split = True
+    geometry.use_property_decorate = False
+    if not washes_only:
+        geometry.prop(source, "kind")
+    geometry.prop(source, "center", text="X", index=0)
+    geometry.prop(source, "center", text="Y", index=1)
+    geometry.prop(source, "angle")
+    geometry.prop(source, "size", text="Width" if source.kind == "LOCAL" else "Transition Width", index=0)
+    if source.kind == "LOCAL":
+        geometry.prop(source, "size", text="Height", index=1)
+        geometry.prop(source, "shape", slider=True)
 
 
 class Frame:
@@ -381,4 +438,6 @@ def close_editors():
         editor.stop()
 
 
-CLASSES = BACKDROP_OT_LightSource, BACKDROP_UL_LightSources, BACKDROP_OT_EditLightField
+CLASSES = (
+    BACKDROP_OT_LightSource, BACKDROP_UL_LightSources, BACKDROP_MT_LightFieldMore, BACKDROP_OT_EditLightField,
+)

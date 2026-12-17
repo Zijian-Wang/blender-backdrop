@@ -9,21 +9,26 @@ from . import light_field, presets
 
 TAG = "backdrop_graph_version"
 VERSION = 2
+LAYERED_VERSION = 4
 
 
 def effect_for(scene):
     settings = scene.backdrop
     candidates = [
         effect for effect in scene.compositor_effects
-        if effect.node_group and effect.node_group.get(TAG) in (1, VERSION, light_field.VERSION)
+        if effect.node_group and effect.node_group.get(TAG) in (1, VERSION, light_field.VERSION, LAYERED_VERSION)
     ]
     return next((effect for effect in candidates if effect.name == settings.effect_name),
                 candidates[0] if len(candidates) == 1 else None)
 
 
-def build_group():
-    tree = bpy.data.node_groups.new("Backdrop · Gradient", "CompositorNodeTree")
-    tree[TAG] = VERSION
+def build_group(wash_settings=None):
+    layered = wash_settings is not None
+    tree = bpy.data.node_groups.new("Backdrop · Ramp and Washes" if layered else "Backdrop · Gradient",
+                                   "CompositorNodeTree")
+    tree[TAG] = LAYERED_VERSION if layered else VERSION
+    if layered:
+        tree[light_field.TOPOLOGY] = light_field.topology(wash_settings)
     tree.allow_usage_in_scene_compositor_effect = True
     tree.description = "Linear scene-color gradient behind the premultiplied image."
 
@@ -38,6 +43,9 @@ def build_group():
     for name, value in (("Start", 0.8), ("Middle", 0.5), ("End", 0.2)):
         socket(name, "NodeSocketColor", (value, value, value, 1))
     socket("Curve Influence", "NodeSocketFloat", 0.0)
+    wash_graph = light_field.Graph(tree) if layered else None
+    if layered:
+        light_field.source_sockets(wash_graph, wash_settings)
     tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
     links = tree.links
 
@@ -98,8 +106,12 @@ def build_group():
     combine.operation = "ADD"
     links.new(gradient, combine.inputs[0])
     links.new(scale.outputs["Vector"], combine.inputs[1])
+    background = combine.outputs["Vector"]
+    if layered:
+        wash_graph.cursor = (230, -660)
+        background = light_field.blend_sources(wash_graph, wash_settings, source.outputs, background, y_offset=-660)
     over = node("CompositorNodeAlphaOver", "Premultiplied foreground over opaque gradient", 1870, 120)
-    links.new(combine.outputs["Vector"], over.inputs["Background"])
+    links.new(background, over.inputs["Background"])
     links.new(source.outputs["Image"], over.inputs["Foreground"])
     output = node("NodeGroupOutput", "Backdrop result", 2080, 120)
     links.new(over.outputs[0], output.inputs["Image"])
@@ -134,15 +146,13 @@ def gradient_inputs(scene, settings):
     span = abs(x) + abs(y)
     x /= span * settings.width
     y /= span * settings.width
-    middle = settings.middle if settings.use_middle else tuple(
-        (start + end) * 0.5 for start, end in zip(settings.start, settings.end)
-    )
+    start, middle, end = settings.gradient_stops()
     return {
         "Direction": (x, y, 0.0),
         "Offset": 0.5 - 0.5 * (x + y) - (settings.position - 0.5) / settings.width,
-        "Start": (*settings.start, 1.0),
-        "Middle": (*middle, 1.0),
-        "End": (*settings.end, 1.0),
+        "Start": start,
+        "Middle": middle,
+        "End": end,
     }
 
 
@@ -193,7 +203,7 @@ def sync(scene):
     if settings.background_style == "LIGHT_FIELD":
         if tree.get(TAG) != light_field.VERSION or tree.get(light_field.TOPOLOGY) != light_field.topology(settings):
             effect.node_group = light_field.build_group(settings, TAG)
-            if tree.get(TAG) != light_field.VERSION:
+            if tree.get(TAG) in (1, VERSION):
                 settings.gradient_group = tree
             elif tree.users == 0:
                 bpy.data.node_groups.remove(tree)
@@ -204,7 +214,20 @@ def sync(scene):
         settings.gradient_group = None
         if tree.users == 0:
             bpy.data.node_groups.remove(tree)
+    tree = effect.node_group
+    layered = settings.unified_ramp and bool(settings.light_sources)
+    if layered:
+        if tree.get(TAG) != LAYERED_VERSION or tree.get(light_field.TOPOLOGY) != light_field.topology(settings):
+            effect.node_group = build_group(settings)
+            if tree.users == 0:
+                bpy.data.node_groups.remove(tree)
+    elif tree.get(TAG) == LAYERED_VERSION:
+        effect.node_group = build_group()
+        if tree.users == 0:
+            bpy.data.node_groups.remove(tree)
     inputs = gradient_inputs(scene, settings)
+    if layered:
+        inputs.update(light_field.field_inputs(scene, settings))
     influence = 0
     look = presets.BY_KEY.get(settings.curve_key)
     if look is not None and settings.use_middle:

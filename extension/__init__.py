@@ -12,7 +12,6 @@ from bpy.props import (
     FloatVectorProperty, IntProperty, PointerProperty, StringProperty,
 )
 from bpy.types import Operator, Panel, PropertyGroup, UIList
-from bpy_extras.io_utils import ImportHelper
 
 from . import compositor, environment, field_editor, light_field, presets
 
@@ -39,11 +38,6 @@ def update_gradient(settings, _context):
     scene = settings.id_data
     if settings.enabled and scene.as_pointer() not in BATCH_SCENES:
         compositor.sync(scene)
-
-
-def update_environment(settings, _context):
-    scene = settings.id_data
-    if settings.enabled and scene.as_pointer() not in BATCH_SCENES:
         environment.sync(scene)
 
 
@@ -104,10 +98,12 @@ class BACKDROP_PG_Scene(PropertyGroup):
     original_compositing: BoolProperty(options={"HIDDEN"})
     isolated_effects: CollectionProperty(type=BACKDROP_PG_EffectState)
     original_world: PointerProperty(type=bpy.types.World, options={"HIDDEN"})
+    gradient_world: PointerProperty(type=bpy.types.World, options={"HIDDEN"})
+    # Retain the old pointer only to release overrides in existing .blend files.
     hdri_world: PointerProperty(type=bpy.types.World, options={"HIDDEN"})
     start: color_input("Start", presets.decode((248 / 255, 245 / 255, 237 / 255)))
-    end: color_input("End", presets.decode((191 / 255, 197 / 255, 201 / 255)))
     middle: color_input("Middle", (0.55, 0.55, 0.55))
+    end: color_input("End", presets.decode((191 / 255, 197 / 255, 201 / 255)))
     use_middle: BoolProperty(name="Middle Stop", update=update_gradient, options=set())
     angle: FloatProperty(
         name="Angle", subtype="ANGLE", default=radians(110), soft_min=-3.141593, soft_max=3.141593,
@@ -124,26 +120,10 @@ class BACKDROP_PG_Scene(PropertyGroup):
         description="Length of the transition relative to the projected frame",
         update=update_gradient, options=set(),
     )
-    mode: EnumProperty(
-        name="Mode", items=(
-            ("BACKGROUND", "Background Only", "Keep the scene World, illumination and reflections"),
-            ("HDRI", "Background + HDRI", "Override the scene World with the selected environment"),
-        ), default="BACKGROUND", update=update_environment, options=set(),
-    )
-    hdri_image: PointerProperty(
-        name="Environment", type=bpy.types.Image,
-        poll=lambda _self, image: image.source in {"FILE", "GENERATED"} and image.type == "IMAGE",
-        update=update_environment, options=set(),
-    )
-    hdri_rotation: FloatProperty(
-        name="Rotation", subtype="ANGLE", soft_min=-3.141593, soft_max=3.141593,
-        description="Rotate the environment around world Z",
-        update=update_environment, options=set(),
-    )
-    hdri_strength: FloatProperty(
-        name="Strength", min=0, soft_max=4, default=1,
-        description="Intensity of World lighting and reflections",
-        update=update_environment, options=set(),
+    affect_object_lighting: BoolProperty(
+        name="Affect Object Lighting", default=False,
+        description="Use the gradient as camera-aligned World lighting and reflections, keeping scene lights",
+        update=update_gradient, options=set(),
     )
     saved_presets: CollectionProperty(type=BACKDROP_PG_Preset)
     preset_index: IntProperty(default=0, min=0, options=set())
@@ -151,6 +131,12 @@ class BACKDROP_PG_Scene(PropertyGroup):
         min=-1, max=len(presets.LOOKS) - 1, get=get_factory_index, set=set_factory_index,
         options={"HIDDEN", "SKIP_SAVE"},
     )
+
+    def gradient_stops(self):
+        middle = self.middle if self.use_middle else tuple(
+            (start + end) * 0.5 for start, end in zip(self.start, self.end)
+        )
+        return (*self.start, 1.0), (*middle, 1.0), (*self.end, 1.0)
 
 
 def apply_factory(scene, key):
@@ -240,8 +226,7 @@ def enable(scene, isolate=False):
         if first_use:
             apply_factory(scene, "paper")
         else:
-            compositor.sync(scene)
-        environment.sync(scene)
+            update_gradient(settings, None)
     except Exception:
         disable(scene)
         remaining = bpy.data.node_groups.get(tree_name)
@@ -433,26 +418,6 @@ class BACKDROP_OT_Preset(Operator):
         return {"FINISHED"}
 
 
-class BACKDROP_OT_LoadHDRI(Operator, ImportHelper):
-    bl_idname = "backdrop.open_hdri"
-    bl_label = "Open HDRI"
-    bl_options = {"REGISTER", "UNDO"}
-
-    filter_glob: StringProperty(default="*.hdr;*.exr", options={"HIDDEN"})
-
-    def execute(self, context):
-        path = Path(bpy.path.abspath(self.filepath))
-        if path.suffix.lower() not in {".hdr", ".exr"}:
-            self.report({"ERROR"}, "Select a Radiance HDR or OpenEXR environment.")
-            return {"CANCELLED"}
-        try:
-            context.scene.backdrop.hdri_image = bpy.data.images.load(str(path), check_existing=True)
-        except RuntimeError as exc:
-            self.report({"ERROR"}, str(exc))
-            return {"CANCELLED"}
-        return {"FINISHED"}
-
-
 class BACKDROP_UL_Factory(UIList):
     def filter_items(self, _context, data, property_name):
         columns, column = map(int, self.list_id.split(":"))
@@ -509,7 +474,6 @@ class BACKDROP_PT_Camera(Panel):
         if not settings.enabled:
             layout.operator("backdrop.enable", icon="ADD")
             return
-        layout.prop(settings, "mode")
         sidebar_width = context.region.width / context.preferences.system.ui_scale
         view = context.space_data
         if (view.region_3d.view_perspective != "CAMERA" or view.shading.type != "RENDERED"
@@ -534,9 +498,6 @@ class BACKDROP_PT_Camera(Panel):
             field_editor.draw_panel(layout, context, settings)
         else:
             self.draw_gradient(layout, context, settings, sidebar_width)
-        if settings.mode == "HDRI":
-            self.draw_hdri(layout, settings, sidebar_width)
-        if settings.background_style == "GRADIENT":
             draw_custom(layout, settings)
         layout.operator("backdrop.disable", icon="LOOP_BACK")
 
@@ -568,35 +529,21 @@ class BACKDROP_PT_Camera(Panel):
 
         box = layout.box()
         box.label(text="Gradient")
-        box.use_property_split = True
         box.use_property_decorate = False
-        box.prop(settings, "start")
-        box.prop(settings, "end")
-        box.prop(settings, "use_middle")
-        if settings.use_middle:
-            box.prop(settings, "middle")
+        for field in ("start", "middle", "end"):
+            row = box.split(factor=0.45)
+            if field == "middle":
+                row.prop(settings, "use_middle")
+            else:
+                row.label(text=settings.bl_rna.properties[field].name)
+            swatch = row.row()
+            swatch.enabled = field != "middle" or settings.use_middle
+            swatch.prop(settings, field, text="")
+        box.prop(settings, "affect_object_lighting")
+        box.use_property_split = True
         box.prop(settings, "angle")
         box.prop(settings, "position", slider=True)
         box.prop(settings, "width", text="Width", slider=True)
-
-    @staticmethod
-    def draw_hdri(layout, settings, sidebar_width):
-        box = layout.box()
-        if sidebar_width < 265:
-            box.label_multiline(text="Changes lighting and reflections.", icon="INFO", max_lines=2)
-        else:
-            box.label(text="Changes lighting and reflections.", icon="INFO")
-        row = box.row(align=True)
-        row.prop(settings, "hdri_image", text="")
-        row.operator("backdrop.open_hdri", text="", icon="FILE_FOLDER")
-        if settings.hdri_image and (sidebar_width < 265 or len(settings.hdri_image.name) > 24):
-            box.label_multiline(text=settings.hdri_image.name, max_lines=3)
-        if not settings.hdri_image:
-            box.label(text="Choose an environment to replace the World.")
-        controls = box.column()
-        controls.enabled = settings.hdri_image is not None
-        controls.prop(settings, "hdri_rotation")
-        controls.prop(settings, "hdri_strength")
 
 
 def sync_aspect(scene):
@@ -634,6 +581,7 @@ def on_load(_unused):
     subscribe_output()
     populate_factory_cards()
     on_output_change()
+    restore_worlds()
 
 
 @persistent
@@ -646,8 +594,14 @@ CLASSES = (
     light_field.BACKDROP_PG_LightSource, BACKDROP_PG_Scene,
     *field_editor.CLASSES,
     BACKDROP_OT_Enable, BACKDROP_OT_Disable, BACKDROP_OT_Stack, BACKDROP_OT_Preview,
-    BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_OT_LoadHDRI, BACKDROP_UL_Factory, BACKDROP_PT_Camera,
+    BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_UL_Factory, BACKDROP_PT_Camera,
 )
+
+
+def restore_worlds():
+    for scene in bpy.data.scenes:
+        if scene.is_editable:
+            environment.sync(scene)
 
 
 def register():
@@ -658,6 +612,7 @@ def register():
     bpy.types.WindowManager.backdrop_factory_cards = CollectionProperty(type=BACKDROP_PG_FactoryCard, options={"SKIP_SAVE"})
     if not bpy.app.background:
         bpy.app.timers.register(populate_factory_cards)
+        bpy.app.timers.register(restore_worlds)
         PREVIEWS = bpy.utils.previews.new()
         directory = Path(__file__).with_name("thumbnails")
         for look in presets.LOOKS:
@@ -680,6 +635,11 @@ def unregister():
         PREVIEWS = None
     if bpy.app.timers.is_registered(populate_factory_cards):
         bpy.app.timers.unregister(populate_factory_cards)
+    if bpy.app.timers.is_registered(restore_worlds):
+        bpy.app.timers.unregister(restore_worlds)
+    for scene in bpy.data.scenes:
+        if scene.is_editable and (scene.backdrop.gradient_world or scene.backdrop.hdri_world):
+            environment.release(scene)
     del bpy.types.WindowManager.backdrop_factory_cards
     del bpy.types.Scene.backdrop
     for cls in reversed(CLASSES):

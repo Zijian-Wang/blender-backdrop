@@ -63,17 +63,17 @@ def contact_sheet(evidence, target):
     rows = (
         ("01   Background only", ("03-background-ice-mist", "04-background-saffron"),
          ("Ice Mist", "Saffron")),
-        ("02   Environment override", ("04-background-saffron", "05-background-hdri"),
-         ("Original World", "Cool softboxes · HDRI")),
-        ("03   Independent HDRI controls", ("06-hdri-rotation", "07-hdri-strength", "08-hdri-image"),
-         ("Rotation · 112°", "Strength · 0.20", "Alternate HDRI")),
+        ("02   Affect Object Lighting", ("04-background-saffron", "05-lit-saffron"),
+         ("Original World", "Saffron World")),
+        ("03   Gradient lighting", ("05-lit-saffron", "06-lit-ice-mist"),
+         ("Saffron", "Ice Mist")),
     )
     try:
         title = ImageFont.truetype("DejaVuSans.ttf", 26)
         label = ImageFont.truetype("DejaVuSans.ttf", 17)
     except OSError:
         title, label = ImageFont.load_default(size=26), ImageFont.load_default(size=17)
-    sheet = Image.new("RGB", (1104, 938), "#151a21")
+    sheet = Image.new("RGB", (746, 938), "#151a21")
     draw = ImageDraw.Draw(sheet)
     for index, (heading, sources, labels) in enumerate(rows):
         y = 24 + index * 303

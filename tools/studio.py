@@ -1,11 +1,10 @@
-"""Original fixed-camera product scene and packed HDR environment for Backdrop."""
+"""Original fixed-camera product scene for Backdrop."""
 
 import math
 from pathlib import Path
 import sys
 
 import bpy
-import numpy as np
 from mathutils import Quaternion, Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -203,36 +202,6 @@ def studio():
     return scene
 
 
-def studio_hdri(directory, name, warm=False):
-    """Make a synthetic floating-point equirectangular studio map and pack it."""
-    width, height = 512, 256
-    u = (np.arange(width, dtype=np.float32) + 0.5) / width
-    v = (np.arange(height, dtype=np.float32) + 0.5)[:, None] / height
-    pixels = np.ones((height, width, 4), dtype=np.float32)
-    pixels[:, :, :3] *= (0.025, 0.031, 0.043)
-
-    def softbox(longitude, latitude, du, dv, rgb):
-        distance = np.minimum(np.abs(u - longitude), 1 - np.abs(u - longitude))
-        patch = np.exp(-((distance / du) ** 4 + ((v - latitude) / dv) ** 4))
-        pixels[:, :, :3] += patch[:, :, None] * rgb
-
-    if warm:
-        softbox(0.69, 0.61, 0.12, 0.19, (9.2, 4.1, 1.7))
-        softbox(0.24, 0.49, 0.08, 0.14, (1.2, 3.3, 5.8))
-    else:
-        softbox(0.19, 0.65, 0.105, 0.16, (4.9, 6.4, 9.5))
-        softbox(0.64, 0.55, 0.06, 0.19, (6.3, 3.2, 1.0))
-    image = bpy.data.images.new(name, width, height, alpha=True, float_buffer=True)
-    image.pixels.foreach_set(pixels.ravel())
-    image.file_format = "OPEN_EXR"
-    image.filepath_raw = str(directory / (name + ".exr"))
-    image.save()
-    bpy.data.images.remove(image)
-    image = bpy.data.images.load(str(directory / (name + ".exr")))
-    image.pack()
-    return image
-
-
 def set_size(scene, width, height):
     scene.render.resolution_x = width
     scene.render.resolution_y = height
@@ -256,10 +225,6 @@ def make_demo(destination):
     scene.render.preview_pixel_size = "1"
     extension.enable(scene)
     extension.apply_factory(scene, "mist")
-    scene.backdrop.hdri_image = studio_hdri(destination, "Backdrop Softboxes")
-    scene.backdrop.hdri_image.use_fake_user = True
-    extra = studio_hdri(destination, "Backdrop Color Wash", warm=True)
-    extra.use_fake_user = True
     bpy.ops.object.select_all(action="DESELECT")
     scene.render.filepath = "//backdrop-render"
     bpy.ops.wm.save_as_mainfile(filepath=str(destination / "Backdrop Studio.blend"), compress=True)

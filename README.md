@@ -1,4 +1,4 @@
-# Backdrop 1.3 for Blender 5.3
+# Backdrop 1.3.1 for Blender 5.3
 
 在 Blender 的相机视图里给产品做背景渐变。新场景用一套 **Ramp** 控件；默认保留原有的 World 布光和反射。
 
@@ -50,7 +50,7 @@
 
 ```bash
 blender -b --command extension build --source-dir extension
-blender -b --command extension validate backdrop-1.3.0.zip
+blender -b --command extension validate backdrop-1.3.1.zip
 ```
 
 扩展源代码采用 GPL-3.0-or-later。

@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "backdrop"
-version = "1.3.0"
+version = "1.3.1"
 name = "Backdrop"
 tagline = "Compose product gradients and light objects in camera view"
 maintainer = "Backdrop contributors"

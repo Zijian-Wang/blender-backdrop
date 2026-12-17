@@ -32,6 +32,8 @@
 
 离屏验证可用 Blender 5.3 运行 `blender -b --factory-startup --python-exit-code 1 -P tools/check_light_field.py -- /path/to/output`，在输出目录查看纯色、双源、多源及换序、换画幅和重开的线性 EXR。
 
+在 **Light Field** 的色源列表右侧，用上下箭头移动当前选中的 Local 或 Ramp。排序只改变列表和画框编号，不改变颜色混合。新建 Local 色源只用 **Soft Wash**；老场景保留原有边缘效果，不需要迁移。
+
 ## 验证与构建
 
 - [产品规格](docs/idea-spec.md)

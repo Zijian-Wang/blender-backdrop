@@ -42,13 +42,15 @@ class BACKDROP_PG_LightSource(PropertyGroup):
             ("RAMP", "Directional Ramp", "A linear transition toward the arrow"),
         ), options=set(), update=update,
     )
+    # Hidden from the panel. Stable enum values and the implicit LEGACY default
+    # preserve scenes saved before Soft Wash (including missing ID properties).
     edge_profile: EnumProperty(
         name="Edge Profile", items=(
             ("LEGACY", "Original Inward", "Original inward falloff, retained for saved light fields"),
             ("OUTER", "Outer Feather", "Keep the full-strength outline and fade outward by distance"),
             ("GAUSSIAN", "Gaussian", "Blur the shape in both directions like a softbox"),
             ("WASH", "Soft Wash", "A broad, continuous glow that spreads beyond the shape guide"),
-        ), default="LEGACY", options=set(), update=update,
+        ), default="LEGACY", options={"HIDDEN"}, update=update,
     )
     center: FloatVectorProperty(
         name="Center", description="Position in the camera frame from the lower left",

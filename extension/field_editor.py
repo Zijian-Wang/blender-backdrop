@@ -31,19 +31,38 @@ class BACKDROP_OT_LightSource(Operator):
         ("LOCAL", "Add Local Source", ""),
         ("RAMP", "Add Directional Ramp", ""),
         ("REMOVE", "Remove Selected Source", ""),
+        ("UP", "Move Selected Source Up", ""),
+        ("DOWN", "Move Selected Source Down", ""),
     ))
 
     @classmethod
     def poll(cls, context):
         return available(context)
 
+    @classmethod
+    def description(cls, _context, properties):
+        return {
+            "LOCAL": "Add a Soft Wash local source",
+            "RAMP": "Add a directional ramp",
+            "REMOVE": "Remove the selected source",
+            "UP": "Move the selected source up",
+            "DOWN": "Move the selected source down",
+        }.get(properties.action, "")
+
     def execute(self, context):
         scene = context.scene
         settings = scene.backdrop
         sources = settings.light_sources
-        if self.action == "REMOVE":
+        if self.action in {"UP", "DOWN"}:
             index = settings.light_source_index
-            if index >= len(sources):
+            destination = index + (-1 if self.action == "UP" else 1)
+            if not (0 <= index < len(sources) and 0 <= destination < len(sources)):
+                return {"CANCELLED"}
+            sources.move(index, destination)
+            settings.light_source_index = destination
+        elif self.action == "REMOVE":
+            index = settings.light_source_index
+            if not 0 <= index < len(sources):
                 return {"CANCELLED"}
             sources.remove(index)
             settings.light_source_index = max(0, min(index, len(sources) - 1))
@@ -56,10 +75,12 @@ class BACKDROP_OT_LightSource(Operator):
                 source.name = f"{label} {number}"
                 number += 1
             settings.light_source_index = len(sources) - 1
+            # New ramps also use Soft Wash if later switched to Local.
+            # Preserve the legacy RNA default for old .blend files without a stored value.
+            source.edge_profile = "WASH"
             if self.action == "LOCAL":
                 source.shape = 0.35
                 source.softness = 0.85
-                source.edge_profile = "WASH"
             else:
                 source.kind = self.action
         compositor.sync(scene)
@@ -81,16 +102,25 @@ def draw_panel(layout, context, settings):
     base.prop(settings, "base_color")
     base.prop(settings, "base_brightness")
     sources = settings.light_sources
+    index = settings.light_source_index
     if sources:
-        layout.template_list("BACKDROP_UL_LightSources", "", settings, "light_sources", settings,
-                             "light_source_index", rows=2)
+        list_row = layout.row()
+        list_row.template_list("BACKDROP_UL_LightSources", "source_order", settings, "light_sources",
+                               settings, "light_source_index", rows=2, sort_lock=True)
+        buttons = list_row.column(align=True)
+        up = buttons.row(align=True)
+        up.enabled = 0 < index < len(sources)
+        up.operator("backdrop.light_source", text="", icon="TRIA_UP").action = "UP"
+        down = buttons.row(align=True)
+        down.enabled = 0 <= index < len(sources) - 1
+        down.operator("backdrop.light_source", text="", icon="TRIA_DOWN").action = "DOWN"
     row = layout.row(align=True)
     row.operator("backdrop.light_source", text="Local", icon="ADD").action = "LOCAL"
     row.operator("backdrop.light_source", text="Ramp", icon="ADD").action = "RAMP"
-    if settings.light_source_index >= len(sources):
+    if not 0 <= index < len(sources):
         return
     row.operator("backdrop.light_source", text="", icon="REMOVE").action = "REMOVE"
-    source = sources[settings.light_source_index]
+    source = sources[index]
     controls = layout.box()
     controls.use_property_split = True
     controls.use_property_decorate = False
@@ -101,7 +131,6 @@ def draw_panel(layout, context, settings):
     controls.prop(source, "size", text="Width" if source.kind == "LOCAL" else "Transition Width", index=0)
     if source.kind == "LOCAL":
         controls.prop(source, "size", text="Height", index=1)
-        controls.prop(source, "edge_profile")
         controls.prop(source, "shape", slider=True)
         controls.prop(source, "softness", slider=True)
     controls.prop(source, "color")

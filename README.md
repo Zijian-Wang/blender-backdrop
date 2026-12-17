@@ -48,3 +48,19 @@ blender -b --command extension validate backdrop-1.1.0.zip
 ```
 
 扩展源代码采用 GPL-3.0-or-later。
+
+### Mac 测试发行
+
+在 Mac 的开发目录检出仓库，提交想试的插件改动后，先保存并退出 Blender。用一条命令构建、验证并安装该提交的 ZIP：
+
+```bash
+python3 tools/mac_preview_release.py
+```
+
+要同步 GitHub 测试包，先把该提交推到仓库，再运行：
+
+```bash
+python3 tools/mac_preview_release.py --publish
+```
+
+脚本只更新 GitHub 的公开 `backdrop-mac-preview` 预发行，不碰正式版。发布包只来自该提交中被 Git 跟踪的 `extension/`，不包含本地工程。只发布、不安装时可用 `--publish-only`。新 ZIP 按提交命名；会先重新下载并核对 SHA-256，再标为当前测试版并安装。历史 ZIP 保留供回退。若装了多个 Blender，可以加 `--blender /path/to/Blender.app`。脚本不会自行退出、重启或升级 Blender；安装后重新打开即可。只想验证流程、不动日常 Blender 设置时，用 `--isolated`。

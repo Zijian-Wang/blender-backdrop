@@ -719,12 +719,13 @@ def custom_preview(entry):
         middle = tuple((a + b) * 0.5 for a, b in zip(start, end))
     x = cos(values["angle"]) * width
     y = sin(values["angle"]) * height
-    span = (abs(x) + abs(y)) * max(0.01, values["width"])
+    transition_width = max(0.01, values["width"])
+    span = (abs(x) + abs(y)) * transition_width
     pixels = []
     for row in range(height):
         for col in range(width):
             offset = x * ((col + 0.5) / width - 0.5) + y * ((row + 0.5) / height - 0.5)
-            f = max(0, min(1, offset / span + 0.5 - (values["position"] - 0.5) / values["width"]))
+            f = max(0, min(1, offset / span + 0.5 - (values["position"] - 0.5) / transition_width))
             left, right, mix = (start, middle, f * 2) if f < 0.5 else (middle, end, f * 2 - 1)
             pixels.extend(rgb_preview(a + (b - a) * mix) for a, b in zip(left, right))
             pixels.append(1.0)

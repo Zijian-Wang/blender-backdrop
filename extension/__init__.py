@@ -389,6 +389,48 @@ class BACKDROP_OT_Stack(Operator):
         return {"FINISHED"}
 
 
+def background_output_ready(scene, effect):
+    return bool(effect is not None and effect.enable_for_preview and effect.enable_for_render
+                and scene.render.use_compositing and scene.render.film_transparent)
+
+
+class BACKDROP_OT_RepairOutput(Operator):
+    bl_idname = "backdrop.repair_output"
+    bl_label = "Restore Background"
+    bl_description = ("Restore Film Transparent, compositing, and the Backdrop effect for preview and render. "
+                      "Does not change the World or other effects")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        scene = context.scene
+        return bool(scene and scene.is_editable and scene.backdrop.enabled
+                    and scene.render.engine in ENGINES)
+
+    def execute(self, context):
+        scene = context.scene
+        settings = scene.backdrop
+        effect = compositor.effect_for(scene)
+        if effect is None:
+            if any(item.node_group and item.node_group.get(compositor.TAG) in
+                   (1, compositor.VERSION, light_field.VERSION, compositor.LAYERED_VERSION)
+                   for item in scene.compositor_effects):
+                self.report({"ERROR"}, "More than one Backdrop effect exists; could not identify the original.")
+                return {"CANCELLED"}
+            previous = scene.compositor_effects.active
+            effect = scene.compositor_effects.new("Backdrop")
+            effect.node_group = compositor.build_group()
+            settings.effect_name = effect.name
+            if previous is not None:
+                scene.compositor_effects.active = previous
+        compositor.sync(scene)
+        effect.enable_for_preview = True
+        effect.enable_for_render = True
+        scene.render.use_compositing = True
+        scene.render.film_transparent = True
+        return {"FINISHED"}
+
+
 class BACKDROP_OT_Preview(Operator):
     bl_idname = "backdrop.camera_preview"
     bl_label = "Open Rendered Camera Preview"
@@ -644,12 +686,12 @@ class BACKDROP_PT_Camera(Panel):
             and view.shading.use_compositor != "DISABLED" and view.shading.use_scene_world_render
             and view.shading.use_scene_lights_render and view.camera == scene.camera
         )
-        layout.operator("backdrop.camera_preview", text="Camera Preview",
-                        icon="CHECKMARK" if preview_active else "CAMERA_DATA")
         effect = compositor.effect_for(scene)
-        if effect is None or not (effect.enable_for_preview and effect.enable_for_render
-                                  and scene.render.use_compositing and scene.render.film_transparent):
-            layout.label(text="Check Scene Effects and Transparent Film.", icon="ERROR")
+        output_ready = background_output_ready(scene, effect)
+        layout.operator("backdrop.camera_preview", text="Camera Preview",
+                        icon="CHECKMARK" if preview_active and output_ready else "CAMERA_DATA")
+        if not output_ready:
+            layout.operator("backdrop.repair_output", icon="ERROR")
         if scene.sequence_editor and scene.render.use_sequencer and len(scene.sequence_editor.strips):
             layout.label(text="Sequencer output can override the camera.", icon="INFO")
         if any(item != effect for item in scene.compositor_effects):
@@ -789,7 +831,7 @@ CLASSES = (
     BACKDROP_PG_FactoryCard, BACKDROP_PG_Preset, BACKDROP_PG_EffectState,
     light_field.BACKDROP_PG_LightSource, BACKDROP_PG_Scene,
     *field_editor.CLASSES,
-    BACKDROP_OT_Enable, BACKDROP_OT_Disable, BACKDROP_OT_Stack, BACKDROP_OT_Preview,
+    BACKDROP_OT_Enable, BACKDROP_OT_Disable, BACKDROP_OT_Stack, BACKDROP_OT_RepairOutput, BACKDROP_OT_Preview,
     BACKDROP_OT_Factory, BACKDROP_OT_Preset, BACKDROP_UL_Factory, BACKDROP_MT_SavedRamp, BACKDROP_PT_Camera,
 )
 

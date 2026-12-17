@@ -10,6 +10,8 @@
 4. 有改动时，**Save Preset As** 可另存到当前场景。在 **Saved Presets** 里切换，**Restore Preset** 恢复当前选中的预设，不会关闭 Backdrop 或改变光照开关。
 5. **Effect Object** 默认关闭。开启后，同一个 Ramp 也会用于 World 光照和反射。关闭该开关可恢复原 World；**Disable Backdrop** 可撤下 Backdrop 并恢复原场景设置。
 
+如果透明胶片、合成或 Backdrop 效果被关掉，点 **Restore Background** 恢复预览和渲染。此操作不会改动 World 或其他合成效果。
+
 启用时，Backdrop 增加一个独立的原生 Scene Effect，并开启透明胶片。在已有合成的场景里，**After Existing Effects** 以原合成的 RGBA 输出为前景。若上游输出不透明，可改用 **Independent Backdrop Output** 暂时旁路前面的效果。已有节点组与共享数据均由 Blender 保留，禁用 Backdrop 时恢复原有工作流。使用背景平面或不透明的预合成时，先提供实际的透明产品前景。若活动视频序列覆盖相机输出，请从相机场景渲染。
 
 渐变按相机幅面与像素宽高比求值。0° 向右，90° 向上。位置是过渡中心，宽度是渐变轴投影跨度的比例。十二个工厂预设默认以 −90°、位置 0.5、宽度 1.0 覆盖整个相机画框。最终渲染按实际输出像素求值，相机预览由 Blender 在当前视口像素上求值。组件共用 Scene Effect 节点、参数和颜色管理。预设缩略图固定用 AgX / sRGB 制作，场景使用自己的视图设置。内置色标记录线性 Rec.709，并由 Blender 的 OCIO 配置转换到工作空间。自定义端点记录本场景的线性工作色值。

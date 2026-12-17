@@ -134,15 +134,13 @@ def gradient_inputs(scene, settings):
     span = abs(x) + abs(y)
     x /= span * settings.width
     y /= span * settings.width
-    middle = settings.middle if settings.use_middle else tuple(
-        (start + end) * 0.5 for start, end in zip(settings.start, settings.end)
-    )
+    start, middle, end = settings.gradient_stops()
     return {
         "Direction": (x, y, 0.0),
         "Offset": 0.5 - 0.5 * (x + y) - (settings.position - 0.5) / settings.width,
-        "Start": (*settings.start, 1.0),
-        "Middle": (*middle, 1.0),
-        "End": (*settings.end, 1.0),
+        "Start": start,
+        "Middle": middle,
+        "End": end,
     }
 
 
